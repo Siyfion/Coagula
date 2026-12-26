@@ -1,0 +1,348 @@
+namespace coagula.ui
+
+/// Does what the window loop does with a started job, but inline.
+fn settle(mut s: DesktopState) needs { http.Client, std.tasks.Tasks, std.sys.Clock, sql.Db } {
+    if s.outbox is .Some(job) {
+        let finished = run_job(job)
+        finish_job(mut s, move finished)
+    }
+    s.outbox = .None
+}
+
+fn snap(s: DesktopState) -> ResponseSnapshot {
+    s.slots[s.selected_idx].snap.clone()
+}
+
+fn request(name: str, url: str) -> coagula.core.RequestSpec {
+    let r = coagula.core.RequestSpec.new(.Get, url)
+    r.name = name.clone()
+    r
+}
+
+fn sample() -> coagula.core.Collection {
+    let c = coagula.core.Collection { name: "desktop-test" }
+    c.requests.push(request("users", "http://local/v1/users"))
+    c.requests.push(request("users_v2", "http://local/v2/users"))
+    c.requests.push(request("health", "http://local/health"))
+    let env = coagula.core.Environment.new("dev")
+    env.set("HOST", "http://local", false)
+    c.envs.push(env)
+    c
+}
+
+fn stubs() -> http.ClientStubConfig {
+    let a = http.StubRoute.text(.Get, .Exact { path: "/v1/users" }, 200u16, "{\"ok\":true,\"users\":[{\"id\":1,\"name\":\"Ada\"}]}")
+    let b = http.StubRoute.text(.Get, .Exact { path: "/v2/users" }, 200u16, "{\"ok\":true,\"users\":[{\"id\":1,\"name\":\"Grace\"}]}")
+    let g = http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200u16, "{\"data\":1}")
+    let cfg = http.ClientStubConfig.empty().with_route(move a)
+    let cfg = cfg.with_route(move b)
+    cfg.with_route(move g)
+}
+
+test "sending, comparing and load testing keep their results with the request" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stubs()), sql.sqlite.Memory } {
+        let s = DesktopState.from_collection_with_path(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+
+        on_desktop(mut s, .Send, mut cmds)
+        assert s.busy is .Some(_)
+        assert s.status_line == "Sending…"
+        settle(mut s)
+        assert s.busy is .None
+        assert snap(s).pretty.contains("Ada")
+        assert snap(s).shape.contains("len=1")
+        assert snap(s).lines.len() > 0u64
+
+        on_desktop(mut s, .UpdateExtractQuery { text: "users[0].name" }, mut cmds)
+        on_desktop(mut s, .RunExtract, mut cmds)
+        assert s.extract_result == "\"Ada\""
+
+        on_desktop(mut s, .SelectRequest { idx: 1u64 }, mut cmds)
+        assert snap(s).pretty == ""
+        on_desktop(mut s, .SelectRequest { idx: 0u64 }, mut cmds)
+        assert snap(s).pretty.contains("Ada")
+
+        on_desktop(mut s, .UpdateDiffUrl { text: "{{HOST}}/v2/users" }, mut cmds)
+        on_desktop(mut s, .RunDiff, mut cmds)
+        settle(mut s)
+        assert snap(s).diff_lines.len() > 0u64
+
+        on_desktop(mut s, .UpdateBenchN { text: "20" }, mut cmds)
+        on_desktop(mut s, .RunBench, mut cmds)
+        settle(mut s)
+        let .Some(report) = snap(s).bench else { assert false; return }
+        assert report.http_2xx == 20u64
+        on_desktop(mut s, .UpdateBenchN { text: "lots" }, mut cmds)
+        on_desktop(mut s, .RunBench, mut cmds)
+        assert s.busy is .None
+        assert snap(s).error.contains("must be a number")
+
+        for t in [DesktopTab.Body, DesktopTab.Shape, DesktopTab.Headers, DesktopTab.Diff, DesktopTab.Bench, DesktopTab.Curl] {
+            on_desktop(mut s, .SetTab { tab: t }, mut cmds)
+            let v = ui.View.new<DesktopMsg>(512u64, 1320.0, 840.0)
+            draw_desktop(s, mut v)
+            assert v.node_count() > 20u64
+        }
+    }
+}
+
+test "a slow response lands on the request it was sent for, and a cancelled one nowhere" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stubs()), sql.sqlite.Memory } {
+        let s = DesktopState.from_collection_with_path(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .Send, mut cmds)
+        on_desktop(mut s, .SelectRequest { idx: 1u64 }, mut cmds)
+        settle(mut s)
+        assert snap(s).response is .None
+        assert s.slots[0].snap.pretty.contains("Ada")
+
+        on_desktop(mut s, .Send, mut cmds)
+        on_desktop(mut s, .CancelJob, mut cmds)
+        assert s.cancel_id is .Some(_)
+        settle(mut s)
+        assert snap(s).response is .None
+        assert s.busy is .None
+    }
+}
+
+test "a failed request does not leave the previous response on screen" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stubs()), sql.sqlite.Memory } {
+        let s = DesktopState.from_collection_with_path(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .Send, mut cmds)
+        settle(mut s)
+        assert snap(s).response is .Some(_)
+        on_desktop(mut s, .UpdateUrl { text: "ht!tp://bad host" }, mut cmds)
+        on_desktop(mut s, .Send, mut cmds)
+        settle(mut s)
+        assert snap(s).error.len() > 0u64
+        assert snap(s).response is .None
+        assert snap(s).lines.len() == 0u64
+        on_desktop(mut s, .UpdateUrl { text: "http://local/v1/users" }, mut cmds)
+        assert snap(s).error == ""
+    }
+}
+
+test "opening history or a cURL command never changes the selected request" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stubs()), sql.sqlite.Memory } {
+        let s = DesktopState.from_collection_with_path(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .Send, mut cmds)
+        settle(mut s)
+        on_desktop(mut s, .SetSidebar { mode: .History }, mut cmds)
+        assert s.history_entries.len() == 1u64
+        on_desktop(mut s, .LoadHistoryEntry { idx: 0u64 }, mut cmds)
+        assert s.collection.requests.len() == 4u64
+        assert s.selected_idx == 3u64
+        assert selected(s).name == "get_users"
+        assert s.collection.requests[0].name == "users"
+
+        on_desktop(mut s, .UpdateUrl { text: "curl -X POST http://local/v1/orders \\  -H 'X-A: 1' \\  -d '{}'" }, mut cmds)
+        assert s.collection.requests.len() == 5u64
+        assert selected(s).name == "post_orders"
+        assert selected(s).url == "http://local/v1/orders"
+        assert selected(s).headers.len() == 1u64
+        assert s.collection.requests[3].url == "http://local/v1/users"
+    }
+}
+
+test "graphql edits are what gets sent and saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stubs()), sql.sqlite.Memory } {
+        let c = sample()
+        let g = coagula.core.RequestSpec.new(.Post, "http://local/graphql")
+        g.name = "gql"
+        g.body = "{\"query\":\"query Old { a }\",\"operationName\":\"Old\"}"
+        c.requests.push(g)
+        let s = DesktopState.from_collection_with_path(move c)
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .SelectRequest { idx: 3u64 }, mut cmds)
+        assert s.req_tab == .GraphQl
+        assert !s.any_dirty
+        on_desktop(mut s, .UpdateGqlQuery { text: "query Old { b }" }, mut cmds)
+        assert selected(s).body.contains("{ b }")
+        assert selected(s).body.contains("\"operationName\":\"Old\"")
+        assert s.any_dirty
+        on_desktop(mut s, .UpdateGqlVars { text: "{\"n\":" }, mut cmds)
+        assert s.gql_error.len() > 0u64
+        on_desktop(mut s, .Send, mut cmds)
+        assert s.busy is .None
+        on_desktop(mut s, .UpdateGqlVars { text: "{\"n\":1}" }, mut cmds)
+        assert s.gql_error == ""
+        on_desktop(mut s, .SelectRequest { idx: 0u64 }, mut cmds)
+        assert s.gql_query == ""
+        assert s.req_tab != .GraphQl
+        on_desktop(mut s, .SelectRequest { idx: 3u64 }, mut cmds)
+        assert s.gql_query == "query Old { b }"
+    }
+}
+
+test "deleting marks only the collection as changed, and undo restores everything" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let s = DesktopState.from_collection_with_path(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .DeleteRequest { idx: 0u64 }, mut cmds)
+        assert s.any_dirty
+        assert !s.dirty_flags[0]
+        assert !s.dirty_flags[1]
+        assert selected(s).name == "users_v2"
+        on_desktop(mut s, .UndoDelete, mut cmds)
+        assert !s.any_dirty
+        assert selected(s).name == "users"
+        assert s.collection.requests.len() == 3u64
+    }
+}
+
+test "query parameters are escaped, and ones not edited keep their spelling" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let s = DesktopState.from_collection_with_path(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .UpdateUrl { text: "http://local/s?q=a+b&flag&x=%7Ey#top" }, mut cmds)
+        on_desktop(mut s, .UpdateParamKey { text: "who" }, mut cmds)
+        on_desktop(mut s, .UpdateParamVal { text: "a&b = 50% {{NAME}}" }, mut cmds)
+        on_desktop(mut s, .AddParam, mut cmds)
+        assert selected(s).url == "http://local/s?q=a+b&flag&x=%7Ey&who=a%26b%20%3D%2050%25%20{{NAME}}#top"
+        assert s.params[3].1 == "a&b = 50% {{NAME}}"
+        on_desktop(mut s, .EditParamVal { idx: 0u64, text: "é" }, mut cmds)
+        assert selected(s).url.contains("?q=%C3%A9&flag&x=%7Ey&")
+        on_desktop(mut s, .RemoveParam { idx: 3u64 }, mut cmds)
+        on_desktop(mut s, .RemoveParam { idx: 0u64 }, mut cmds)
+        on_desktop(mut s, .RemoveParam { idx: 0u64 }, mut cmds)
+        on_desktop(mut s, .RemoveParam { idx: 0u64 }, mut cmds)
+        assert selected(s).url == "http://local/s#top"
+    }
+}
+
+test "renaming a request carries over to the workflows that run it" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let c = sample()
+        let w = coagula.core.WorkflowSpec { name: "flow" }
+        w.steps.push(coagula.core.WorkflowStep { request: "users" })
+        c.workflows.push(w)
+        let s = DesktopState.from_collection_with_path(move c)
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        // Passing through another request's name while typing must not tie the two together.
+        on_desktop(mut s, .UpdateName { text: "health" }, mut cmds)
+        assert selected_name_clashes(s)
+        on_desktop(mut s, .UpdateName { text: "people" }, mut cmds)
+        on_desktop(mut s, .SelectRequest { idx: 1u64 }, mut cmds)
+        assert s.collection.workflows[0].steps[0].request == "people"
+        on_desktop(mut s, .UpdateName { text: "" }, mut cmds)
+        on_desktop(mut s, .SelectRequest { idx: 0u64 }, mut cmds)
+        assert s.collection.requests[1].name == "users_v2"
+    }
+}
+
+test "saving without a path never overwrites a file, and closing asks about unsaved changes" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/mine.coag.toml"
+        let s = DesktopState.from_collection_with_path(sample(), "", "", "Could not read mine.coag.toml")
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        assert s.notice.len() > 0u64
+        std.sys.Fs.write(path, std.bytes.of_str("precious"))?
+        assert free_path("${dir.path()}/mine") == "${dir.path()}/mine-2.coag.toml"
+        assert free_path("${dir.path()}/other") == "${dir.path()}/other.coag.toml"
+
+        on_desktop(mut s, .RequestClose, mut cmds)
+        assert !s.confirm_quit
+        on_desktop(mut s, .UpdateEnvKey { text: "K" }, mut cmds)
+        on_desktop(mut s, .UpdateEnvVal { text: "v" }, mut cmds)
+        on_desktop(mut s, .AddEnvVar, mut cmds)
+        assert s.any_dirty
+        on_desktop(mut s, .RequestClose, mut cmds)
+        assert s.confirm_quit
+        s.collection_path = "${dir.path()}/new.coag.toml"
+        on_desktop(mut s, .QuitSave, mut cmds)
+        assert !s.any_dirty
+        assert !s.confirm_quit
+        let back = coagula.core.parse_collection_toml(std.sys.Fs.read_text(s.collection_path)?)?
+        assert back.envs[0].vars.len() == 2u64
+        s.collection_path = "${dir.path()}/missing/x.coag.toml"
+        assert !save_collection(mut s)
+        assert s.notice.contains("Could not save")
+    }
+}
+
+test "the palette finds requests and actions and keeps the highlighted row on screen" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let c = sample()
+        for i in 0..40u64 { c.requests.push(request("extra_$i", "http://local/x/$i")) }
+        let s = DesktopState.from_collection_with_path(move c)
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .TogglePalette, mut cmds)
+        on_desktop(mut s, .PaletteMove { down: false }, mut cmds)
+        assert s.palette_sel == palette_items(s).len() - 1u64
+        assert palette_first(s.palette_sel) + PALETTE_ROWS == palette_items(s).len()
+        on_desktop(mut s, .UpdatePaletteQuery { text: "health" }, mut cmds)
+        on_desktop(mut s, .PaletteRun, mut cmds)
+        assert !s.palette_open
+        assert selected(s).name == "health"
+        on_desktop(mut s, .TogglePalette, mut cmds)
+        on_desktop(mut s, .UpdatePaletteQuery { text: "duplicate" }, mut cmds)
+        on_desktop(mut s, .PaletteRun, mut cmds)
+        assert selected(s).name == "health_copy"
+    }
+}
+
+test "filtering searches every line, not just the ones drawn" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let s = DesktopState.from_collection_with_path(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        let text = std.bytes.Bytes.with_capacity(65536u64)
+        for i in 0..2000u64 { text.push_str(if i == 1900u64 { "needle\n" } else { "hay $i\n" }) }
+        s.slots[0].snap.lines = code_lines(text.to_str()?, true)
+        on_desktop(mut s, .UpdateFindQuery { text: "NEEDLE" }, mut cmds)
+        assert s.find_hits.len() == 1u64
+        assert s.find_hits[0] == 1900u64
+        on_desktop(mut s, .ShowMoreLines, mut cmds)
+        assert s.line_limit == LINES_FIRST + LINES_MORE
+    }
+}
+
+test "only variables the request uses are reported as not set" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stubs()), sql.sqlite.Memory } {
+        let c = sample()
+        c.envs[0].set_os_env("API_KEY", "COAGULA_TEST_UNSET_VAR")
+        let s = DesktopState.from_collection_with_path(move c)
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .Send, mut cmds)
+        settle(mut s)
+        assert snap(s).warning == ""
+        on_desktop(mut s, .UpdateHeaderKey { text: "X-Key" }, mut cmds)
+        on_desktop(mut s, .UpdateHeaderVal { text: "{{API_KEY}} {{NOPE}}" }, mut cmds)
+        on_desktop(mut s, .AddHeader, mut cmds)
+        on_desktop(mut s, .Send, mut cmds)
+        settle(mut s)
+        assert snap(s).warning.contains("COAGULA_TEST_UNSET_VAR")
+        assert snap(s).warning.contains("NOPE")
+    }
+}
+
+test "the worker answers jobs in order and stops when the window closes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stubs()) } {
+        let jobs = std.sync.Channel.new<Job>(8u64)
+        let cancels = std.sync.Channel.new<u64>(8u64)
+        let done = std.sync.Channel.new<JobDone>(8u64)
+        for i in 1..4u64 {
+            let job = Job { id: i, slot: i, req: sample().requests[0].clone(), env: sample().envs[0].clone(), unset_env: [], kind: .Send }
+            let _ = jobs.try_send(job)
+        }
+        let in_order: u64 = 0u64
+        scope {
+            let worker = fork { work(jobs, cancels, done) }
+            for i in 1..4u64 {
+                if done.recv_timeout(5000000000u64) is .Ok(d) {
+                    if d.id == i && d.result is .Sent { .. } { in_order += 1u64 }
+                }
+            }
+            std.sync.Channel.close(cancels)
+            std.sync.Channel.close(jobs)
+            std.tasks.Task.join_ok(move worker)
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move cancels)
+        std.sync.Channel.release(move done)
+        assert in_order == 3u64
+    }
+}
