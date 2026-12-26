@@ -806,12 +806,21 @@ mark.ink-stamp.v4::before { filter: url(#bs-stamp-ink-4); }
   font-size: 12px;
 }
 
-.mcp-card code {
+.mcp-card > code {
   color: var(--bs-red-hot);
   font-weight: 600;
   font-size: 12px;
   display: block;
   margin-bottom: 5px;
+}
+
+.mcp-card p code {
+  color: var(--bs-head);
+  background: rgba(255, 255, 255, 0.06);
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 11px;
+  display: inline;
 }
 
 .mcp-card p {
@@ -824,8 +833,12 @@ mark.ink-stamp.v4::before { filter: url(#bs-stamp-ink-4); }
 /* CURL -> .COAG.TOML LIVE CONVERTER */
 .conv-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 14px;
+}
+
+.conv-grid > div {
+  min-width: 0;
 }
 
 .conv-textarea {
