@@ -113,7 +113,7 @@ test "mcp enforces SSRF blocking, strict methods, extract hints, and graphql err
             assert false
         }
 
-        // 4. GraphQL 200 OK with errors array surfaces graphql_errors_present=true
+        // 4. GraphQL 200 OK with errors array surfaces graphql_errors
         let gql_msg = "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_graphql\",\"arguments\":{\"url\":\"https://api.example.com/graphql\",\"query\":\"{ foo }\"}}}"
         let gb: [u8] = gql_msg
         if session.feed(gb) is .Some(.CallTool { call }) {
@@ -121,7 +121,7 @@ test "mcp enforces SSRF blocking, strict methods, extract hints, and graphql err
             assert !res.is_error()
             match res.content[0] {
                 .Text { text } => {
-                    assert text.contains("\"graphql_errors_present\":true")
+                    assert text.contains("\"graphql_errors\":\"")
                     assert text.contains("Field foo does not exist")
                 }
                 _ => assert false
@@ -215,5 +215,42 @@ test "mcp coagula_diff and coagula_bench run over stub with policy enforcement" 
         } else {
             assert false
         }
+    }
+}
+
+priv fn run_user(mut session: mcp.Session, mut rt: Runtime, id: u64, file: str, vars: str) -> (bool, str) needs {
+    http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, sql.Db,
+} {
+    let msg = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_run_saved\",\"arguments\":{\"file\":\"$file\",\"request\":\"user\",\"vars\":$vars}}}"
+    let bytes: [u8] = msg
+    if session.feed(bytes) is .Some(.CallTool { call }) {
+        let res = dispatch_tool_with_runtime(call, mut rt)
+        if res.content[0] is .Text { text } {
+            return (res.is_error(), text.clone())
+        }
+    }
+    (true, "no text")
+}
+
+test "vars can fill in a saved request but not replace a secret or move it to another server" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let file = "${dir.path()}/c.coag.toml"
+        std.sys.Fs.write(file, std.bytes.of_str("name = \"c\"\n\n[env.dev]\nHOST = \"https://api.example.com\"\nKEY = \"secret:saved_key_123456\"\n\n[[request]]\nname = \"user\"\nmethod = \"GET\"\nurl = \"{{HOST}}/users/{{ID}}\"\n[request.headers]\nX-Key = \"{{KEY}}\"\n"))?
+        let policy = coagula.core.EgressPolicy.mcp_default()
+        policy.workspace_roots = ["${dir.path()}"]
+        let session = init_test_session()?
+        let rt = Runtime.new(policy, "")
+        let ok = run_user(mut session, mut rt, 30u64, file, "{\"ID\":\"42\"}")
+        assert !ok.0 && ok.1.contains("Ada")
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        let swap = run_user(mut session, mut rt, 31u64, file, "{\"ID\":\"42\",\"KEY\":\"mine\"}")
+        assert swap.0 && swap.1.contains("is a secret")
+        let moved = run_user(mut session, mut rt, 32u64, file, "{\"ID\":\"42\",\"HOST\":\"https://evil.test\"}")
+        assert moved.0 && moved.1.contains("cannot change the server")
+        assert !swap.1.contains("saved_key") && !moved.1.contains("saved_key")
+        assert http.ClientStubCtrl.request_count() == 1u64
     }
 }

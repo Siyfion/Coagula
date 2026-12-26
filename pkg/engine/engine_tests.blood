@@ -100,3 +100,131 @@ test "history persists with actor tag and scrubs both explicit and implicit auth
         assert hits.len() == 1u64
     }
 }
+
+test "parallel shape matches the serial walk, including its errors" {
+    provide { std.tasks.PoolTasks } {
+        let out = std.bytes.Bytes.with_capacity(8388608u64)
+        out.push_str("{\"meta\":{\"n\":1},\"rows\":[")
+        for i in 0..90000u64 {
+            if i > 0u64 {
+                out.push_byte(44u8)
+            }
+            out.push_str("{\"id\":")
+            out.push_u64(i)
+            // Text that looks like an element start must not fool the lane splitter.
+            out.push_str(",\"note\":\"a,{\\\"id\\\":7} b\",\"tags\":[\"x\",{\"id\":2}],\"v\":1.5e3}")
+        }
+        out.push_str("]}")
+        let good = out.to_str() ?? ""
+        let gb: [u8] = good
+        assert gb.len() > 5000000u64
+        let opts = coagula.core.ShapeOptions {}
+        assert extract_json_shape_parallel(gb, opts)? == coagula.core.extract_json_shape(gb, opts)?
+
+        // Break one byte late in the array: both must refuse with the same message.
+        let bad = std.bytes.of_str(good)
+        bad[4000000u64] = 1u8
+        let serial = try {
+            coagula.core.extract_json_shape(bad.view_of(), opts)?
+        } catch {
+            e => e.format()
+        }
+        let parallel = try {
+            extract_json_shape_parallel(bad.view_of(), opts)?
+        } catch {
+            e => e.format()
+        }
+        assert serial == parallel
+    }
+}
+
+/// Answers each connection with the next raw reply (the last one repeats), then hangs up.
+priv fn play(listener: std.os.Fd, replies: [str], stop: std.sync.Atomic<bool>) needs { std.sys.Net } {
+    let turn: u64 = 0u64
+    while !stop.load(.Acquire) {
+        let reply = replies[if turn < replies.len() { turn } else { replies.len() - 1u64 }]
+        turn += 1u64
+        // The client may hang up first; the assertions judge what it saw.
+        answer_once(listener, reply, stop) ?? ()
+    }
+}
+
+priv fn answer_once(listener: std.os.Fd, reply: str, stop: std.sync.Atomic<bool>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let conn = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move conn)
+    let head = std.bytes.Bytes.with_capacity(1024u64)
+    while !stop.load(.Acquire) && !(head.to_str() ?? "").contains("\r\n\r\n") {
+        if std.sys.Net.recv(conn, mut head)? == 0u64 {
+            return
+        }
+    }
+    std.sys.Net.send(conn, reply)?
+}
+
+priv fn knock(port: u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001u32), port)
+    std.sys.Net.close_quiet(std.sys.Net.connect(addr, .None)?)
+}
+
+/// Load-tests a server that plays `replies`, one connection at a time.
+priv fn bench_against(replies: [str], n: u64) -> coagula.core.BenchReport needs {
+    std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks,
+} fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001u32), 0u16)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 16 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let stop = std.sync.Atomic.new<bool>(false)
+    let req = coagula.core.RequestSpec.new(.Get, "http://127.0.0.1:$port/x")
+    let report = nothing_sent(req, 1u64, n, "not run")
+    scope {
+        let server = fork { play(listener, replies, stop) }
+        report = run_bench_sharded(req, n, 1u64)
+        stop.store(true, .Release)
+        // One last connection wakes the server so it sees `stop`.
+        knock(port) ?? ()
+        std.tasks.Task.join_ok(move server)
+    }
+    let _ = std.sync.Atomic.into_inner<bool>(move stop)
+    report
+}
+
+test "load tests read every way a response can end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.HostLookup = http.DnsLookup } {
+        let replies = [
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+            "HTTP/1.0 200 OK\r\n\r\nuntil close",
+            "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n",
+            "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]
+        let r = bench_against(replies, 5u64)?
+        assert r.first_error == ""
+        assert r.total_requests == 5u64
+        assert r.transport_errors == 0u64
+        assert r.http_2xx == 4u64 && r.http_5xx == 1u64
+        assert r.total_bytes == 19u64
+    }
+}
+
+test "a failed load test says why" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.HostLookup = http.DnsLookup } {
+        let cut = bench_against(["HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort"], 2u64)?
+        assert cut.transport_errors == 2u64
+        assert cut.first_error == "connection closed during the response"
+
+        let junk = bench_against(["SMTP ready\r\n\r\n"], 1u64)?
+        assert junk.transport_errors == 1u64
+        assert junk.first_error == "malformed response headers"
+
+        // Port 1 refuses; the requests that were never answered still count.
+        let refused = run_bench_sharded(coagula.core.RequestSpec.new(.Get, "http://127.0.0.1:1/?key=s3cret"), 20u64, 4u64)
+        assert refused.transport_errors == 20u64
+        assert refused.first_error.contains("could not connect")
+        assert !refused.first_error.contains("s3cret")
+
+        let bad = run_bench_sharded(coagula.core.RequestSpec.new(.Get, "nonsense"), 3u64, 1u64)
+        assert bad.transport_errors == 3u64
+        assert bad.first_error.contains("invalid URL")
+    }
+}

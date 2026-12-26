@@ -1,6 +1,7 @@
 namespace coagula.core
 
 @derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct WorkflowExtract {
     pub var_name: str,
     pub json_path: str,
@@ -8,8 +9,9 @@ pub struct WorkflowExtract {
 }
 
 @derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct WorkflowStep {
-    pub name: str,
+    pub name: str = "",
     /// Optional saved request name in a `.coag.toml` collection.
     pub request: str = "",
     /// Optional inline HTTP method + URL + headers + body when not referencing a saved request.
@@ -64,6 +66,10 @@ pub fn parse_workflows_toml(text: str) -> Vec<WorkflowSpec> fails { CollectionEr
     let doc = try { toml.parse(text)? } catch {
         e => fail .TomlParse { message: "$e" }
     }
+    parse_workflows(doc)
+}
+
+priv fn parse_workflows(doc: toml.Value) -> Vec<WorkflowSpec> {
     let out: Vec<WorkflowSpec> = []
     if doc.get_array("workflow") is .Some(wfs) {
         for wf in wfs {
@@ -83,6 +89,9 @@ pub fn parse_workflows_toml(text: str) -> Vec<WorkflowSpec> fails { CollectionEr
                         assert_path: st.get_str("assert_path") ?? "",
                         assert_contains: st.get_str("assert_contains") ?? "",
                         max_retries: (st.get_int("max_retries") ?? 0i64).to_u64(),
+                    }
+                    if st.get_table("headers") is .Some(hdrs) {
+                        step.headers = parse_headers_table(hdrs)
                     }
                     if st.get_table("extract") is .Some(ext_tbl) {
                         if ext_tbl is .Table { entries } {

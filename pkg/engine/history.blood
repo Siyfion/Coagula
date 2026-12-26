@@ -65,14 +65,15 @@ pub fn record_history_with_actor(
     }
     let safe_req = coagula.core.scrub_request(req, all_secrets.view_of())
     let raw_preview = preview_body_bytes(resp.body.view_of(), resp.is_binary, 512u64)
-    let safe_preview = coagula.core.redact_secrets(raw_preview, all_secrets.view_of())
-    let now_ns = std.sys.Clock.now().to_i64()
+    // This file is shared and outlives the session: also blank tokens the server issued itself.
+    let safe_preview = coagula.core.redact_credential_fields(coagula.core.redact_secrets(raw_preview, all_secrets.view_of()))
+    let now_ns = std.sys.Clock.wall().ns
     let _ = sql.exec(
         "INSERT INTO history (actor, method, url, status, duration_ns, size_bytes, body_preview, created_ns) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
             sql.text(actor),
             sql.text(safe_req.method.as_str()),
-            sql.text(safe_req.url),
+            sql.text(coagula.core.redact_url_credentials(safe_req.url)),
             sql.int(resp.status.to_i64()),
             sql.int(resp.timing.total_ns.to_i64()),
             sql.int(resp.size_bytes.to_i64()),

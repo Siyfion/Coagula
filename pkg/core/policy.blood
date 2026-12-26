@@ -51,6 +51,32 @@ pub enum PolicyError {
     InvalidPolicy { message: str },
 }
 
+pub fn join_comma(items: [str]) -> str {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    for i in 0..items.len() {
+        if i > 0u64 {
+            out.push_str(", ")
+        }
+        out.push_str(items[i])
+    }
+    out.into_str() ?? ""
+}
+
+/// Says what was refused and who can change it, in words a person or a model can act on.
+pub fn PolicyError.describe(e: PolicyError) -> str {
+    match e {
+        .InvalidUrl { url, reason } => "Invalid URL '$url': $reason."
+        .CloudMetadataBlocked { host } => "Blocked: $host is a cloud metadata address."
+        .PrivateIpDenied { host } => "Blocked: $host is a private address. Only the user can allow this, by restarting coagula mcp with --allow-private-ips."
+        .BlockedHost { host, reason } => "Blocked: '$host' $reason."
+        .MethodDenied { method } => "Blocked: the policy does not allow $method requests."
+        .SecretExfiltrationBlocked { env_var, host } => "Blocked: the policy does not allow sending $env_var to $host."
+        .PathOutsideWorkspace { path } => "Blocked: '$path' is outside the allowed folders. Use a path inside the working folder, or ask the user to add it to workspace_roots."
+        .BenchCapExceeded { field, requested, limit } => "Blocked: $field=$requested is over the policy limit of $limit."
+        .InvalidPolicy { message } => "Invalid policy: $message"
+    }
+}
+
 /// Extracts and normalizes the lowercase hostname from an HTTP(S) URL.
 /// Rejects non-HTTP(S) schemes and malformed authorities.
 pub fn extract_url_host(url: str) -> str fails { PolicyError } {
@@ -60,10 +86,16 @@ pub fn extract_url_host(url: str) -> str fails { PolicyError } {
     } else if lower.starts_with("http://") {
         7u64
     } else {
-        fail .InvalidUrl { url: url.clone(), reason: "only http:// and https:// URLs are allowed" }
+        fail .InvalidUrl { url: url.clone(), reason: "it must start with http:// or https://" }
     }
 
     let b: [u8] = lower
+    // URL parsers disagree about backslashes and control bytes, so a host check cannot be trusted with them.
+    for c in b {
+        if c == 92u8 || c <= 32u8 || c == 127u8 {
+            fail .InvalidUrl { url: url.clone(), reason: "URL contains a backslash, space or control character" }
+        }
+    }
     let end = after_scheme_idx
     while end < b.len() && b[end] != 47u8 && b[end] != 63u8 && b[end] != 35u8 {
         end += 1u64
@@ -173,51 +205,78 @@ priv fn is_obfuscated_numeric_host(host: str) -> bool {
     false
 }
 
+/// The IPv4 address an IPv6 address stands for: mapped (`::ffff:a.b.c.d`), compatible
+/// (`::a.b.c.d`) or NAT64 (`64:ff9b::a.b.c.d`).
+priv fn embedded_ipv4(o: [u8; 16]) -> Option<(u8, u8, u8, u8)> {
+    let nat64 = o[0] == 0u8 && o[1] == 0x64u8 && o[2] == 0xffu8 && o[3] == 0x9bu8
+    let from: u64 = if nat64 { 4u64 } else { 0u64 }
+    for i in from..10u64 {
+        if o[i] != 0u8 {
+            return .None
+        }
+    }
+    let mapped = o[10] == 0xffu8 && o[11] == 0xffu8
+    let zero = o[10] == 0u8 && o[11] == 0u8
+    if !zero && (!mapped || nat64) {
+        return .None
+    }
+    .Some((o[12], o[13], o[14], o[15]))
+}
+
+priv fn parse_ipv6(host: str) -> Option<[u8; 16]> {
+    try { .Some(std.sys.Ipv6Addr.parse(host)?.octets()) } catch { std.Malformed { .. } => .None }
+}
+
+/// The IPv4 address `host` reaches, whether spelled as IPv4 or embedded in IPv6.
+priv fn effective_ipv4(host: str) -> Option<(u8, u8, u8, u8)> {
+    if parse_ipv6(host) is .Some(o) {
+        return embedded_ipv4(o)
+    }
+    parse_ipv4(host)
+}
+
 /// Returns true if `host` points to a known cloud instance metadata service (AWS/GCP/Azure/ECS).
 pub fn is_cloud_metadata_host(host: str) -> bool {
     let h = ascii_lower(host)
-    h == "169.254.169.254"
-        || h == "169.254.170.2"
-        || h == "metadata.google.internal"
-        || h == "metadata.goog"
-        || h == "metadata"
-        || h == "fd00:ec2::254"
-        || h == "::ffff:169.254.169.254"
-        || h == "::ffff:a9fe:a9fe"
+    if h == "metadata.google.internal" || h == "metadata.goog" || h == "metadata" {
+        return true
+    }
+    if effective_ipv4(h) is .Some(ip) {
+        return ip.0 == 169u8 && ip.1 == 254u8 && ((ip.2 == 169u8 && ip.3 == 254u8) || (ip.2 == 170u8 && ip.3 == 2u8))
+    }
+    if parse_ipv6(h) is .Some(o) {
+        // fd00:ec2::254
+        return o[0] == 0xfdu8 && o[1] == 0u8 && o[2] == 0x0eu8 && o[3] == 0xc2u8 && o[14] == 0x02u8 && o[15] == 0x54u8
+    }
+    false
+}
+
+priv fn is_private_ipv4(a: u8, b: u8) -> bool {
+    a == 0u8
+        || a == 10u8
+        || a == 127u8
+        || (a == 169u8 && b == 254u8)
+        || (a == 172u8 && b >= 16u8 && b <= 31u8)
+        || (a == 192u8 && b == 168u8)
+        || (a == 100u8 && b >= 64u8 && b <= 127u8)
 }
 
 /// Returns true if `host` is a loopback, RFC1918, link-local, CGNAT, or obfuscated numeric IP.
+/// This checks how the host is spelled. The HTTP client checks the addresses it resolves to.
 pub fn is_private_or_local_host(host: str) -> bool {
     let h = ascii_lower(host)
     if h == "localhost" || h.ends_with(".localhost") || h == "local" || h.ends_with(".local") || h.ends_with(".internal") {
         return true
     }
-    if h == "::1" || h == "::" || h == "0:0:0:0:0:0:0:1" || h.starts_with("fe80:") || h.starts_with("fc") || h.starts_with("fd") || h.starts_with("::ffff:127.") || h.starts_with("::ffff:10.") || h.starts_with("::ffff:192.168.") || h.starts_with("::ffff:169.254.") {
-        return true
+    if effective_ipv4(h) is .Some(ip) {
+        return is_private_ipv4(ip.0, ip.1)
     }
-    if is_obfuscated_numeric_host(h) {
-        return true
+    if parse_ipv6(h) is .Some(o) {
+        // fc00::/7 unique local, fe80::/10 link local
+        return (o[0] & 0xfeu8) == 0xfcu8 || (o[0] == 0xfeu8 && (o[1] & 0xc0u8) == 0x80u8)
     }
-    if parse_ipv4(h) is .Some(ip) {
-        let a = ip.0
-        let b = ip.1
-        if a == 0u8 || a == 10u8 || a == 127u8 {
-            return true
-        }
-        if a == 169u8 && b == 254u8 {
-            return true
-        }
-        if a == 172u8 && b >= 16u8 && b <= 31u8 {
-            return true
-        }
-        if a == 192u8 && b == 168u8 {
-            return true
-        }
-        if a == 100u8 && b >= 64u8 && b <= 127u8 {
-            return true
-        }
-    }
-    false
+    // Zone ids and other colon forms that are not plain addresses.
+    h.contains(":") || is_obfuscated_numeric_host(h)
 }
 
 /// Matches a hostname against an exact host or `*.suffix` wildcard pattern.
@@ -247,7 +306,7 @@ pub fn check_policy_url(policy: EgressPolicy, url: str) -> str fails { PolicyErr
     }
     for denied in policy.denied_hosts {
         if host_matches_pattern(host, denied) {
-            fail .BlockedHost { host, reason: "host matches denied_hosts rule '$denied'" }
+            fail .BlockedHost { host, reason: "matches the denied_hosts rule '$denied'" }
         }
     }
     if policy.allowed_hosts.len() > 0u64 {
@@ -259,7 +318,7 @@ pub fn check_policy_url(policy: EgressPolicy, url: str) -> str fails { PolicyErr
             false
         }
         if !matched {
-            fail .BlockedHost { host, reason: "host is not in allowed_hosts" }
+            fail .BlockedHost { host, reason: "is not in allowed_hosts (${join_comma(policy.allowed_hosts.view_of())})" }
         }
     }
     host
@@ -287,7 +346,7 @@ pub fn check_policy_request(
     let host = check_policy_url(policy, spec.url)?
     for var_name in used_env_vars {
         for rule in policy.secret_rules {
-            if rule.env_var == var_name && rule.allowed_hosts.len() > 0u64 {
+            if rule.env_var == var_name {
                 let ok = for pat in rule.allowed_hosts {
                     if host_matches_pattern(host, pat) {
                         break true
@@ -359,66 +418,86 @@ pub fn check_policy_bench(policy: EgressPolicy, requests: u64, concurrency: u64)
     }
 }
 
-priv fn toml_str_list(v: toml.Value) -> Vec<str> {
+priv fn bad_policy(key: str, want: str) fails { PolicyError } {
+    fail .InvalidPolicy { message: "'$key' must be $want" }
+}
+
+priv fn policy_bool(key: str, v: toml.Value) -> bool fails { PolicyError } {
+    if v is .Bool { v: b } {
+        return b
+    }
+    bad_policy(key, "true or false")?
+    false
+}
+
+priv fn policy_count(key: str, v: toml.Value) -> u64 fails { PolicyError } {
+    if v is .Int { v: n } {
+        if n > 0i64 {
+            return n.to_u64()
+        }
+    }
+    bad_policy(key, "a whole number above 0")?
+    0u64
+}
+
+priv fn policy_strings(key: str, v: toml.Value) -> Vec<str> fails { PolicyError } {
     let out: Vec<str> = []
     if v is .Array { items } {
         for item in items {
             if item is .Str { v: s } {
                 out.push(s.clone())
+            } else {
+                bad_policy(key, "a list of strings")?
             }
         }
+        return out
     }
+    bad_policy(key, "a list of strings")?
     out
 }
 
-/// Parses a `coagula-policy.toml` security manifest.
+/// Parses a `coagula-policy.toml` security manifest. A key it does not know, or a value of the
+/// wrong type, is an error: a misspelled rule that is skipped would leave the user unprotected.
 pub fn parse_policy_toml(src: str) -> EgressPolicy fails { PolicyError } {
     let doc = try { toml.parse(src)? } catch {
         e => fail .InvalidPolicy { message: "$e" }
     }
     let pol = EgressPolicy.mcp_default()
-    if doc.get_table("egress") is .Some(eg_val) {
-        if eg_val is .Table { entries } {
-            for e in entries {
-                if e.key == "allow_private_ips" {
-                    if e.value is .Bool { v } { pol.allow_private_ips = v }
-                } else if e.key == "block_cloud_metadata" {
-                    if e.value is .Bool { v } { pol.block_cloud_metadata = v }
-                } else if e.key == "allowed_hosts" {
-                    pol.allowed_hosts = toml_str_list(e.value)
-                } else if e.key == "denied_hosts" {
-                    pol.denied_hosts = toml_str_list(e.value)
-                } else if e.key == "allowed_methods" {
-                    pol.allowed_methods = toml_str_list(e.value)
-                } else if e.key == "workspace_roots" {
-                    pol.workspace_roots = toml_str_list(e.value)
-                }
-            }
-        }
+    let sections = match doc {
+        .Table { entries } => entries.clone()
+        _ => []
     }
-    if doc.get_table("bench") is .Some(b_val) {
-        if b_val is .Table { entries } {
-            for e in entries {
-                if e.key == "max_requests" {
-                    if e.value is .Int { v } {
-                        if v > 0i64 { pol.max_bench_requests = v.to_u64() }
-                    }
-                } else if e.key == "max_concurrency" {
-                    if e.value is .Int { v } {
-                        if v > 0i64 { pol.max_bench_concurrency = v.to_u64() }
-                    }
-                }
-            }
+    for section in sections {
+        let entries = match section.value {
+            .Table { entries } => entries.clone()
+            _ => fail .InvalidPolicy { message: "unknown setting '${section.key}' outside a section; expected [egress], [bench] or [secrets]" }
         }
-    }
-    if doc.get_table("secrets") is .Some(s_val) {
-        if s_val is .Table { entries } {
-            for e in entries {
-                pol.secret_rules.push(SecretRule {
+        for e in entries {
+            let key = "${section.key}.${e.key}"
+            match section.key {
+                "egress" => match e.key {
+                    "allow_private_ips" => pol.allow_private_ips = policy_bool(key, e.value)?
+                    "block_cloud_metadata" => pol.block_cloud_metadata = policy_bool(key, e.value)?
+                    "allowed_hosts" => pol.allowed_hosts = policy_strings(key, e.value)?
+                    "denied_hosts" => pol.denied_hosts = policy_strings(key, e.value)?
+                    "allowed_methods" => pol.allowed_methods = policy_strings(key, e.value)?
+                    "workspace_roots" => pol.workspace_roots = policy_strings(key, e.value)?
+                    _ => fail .InvalidPolicy { message: "unknown key '$key'" }
+                }
+                "bench" => match e.key {
+                    "max_requests" => pol.max_bench_requests = policy_count(key, e.value)?
+                    "max_concurrency" => pol.max_bench_concurrency = policy_count(key, e.value)?
+                    _ => fail .InvalidPolicy { message: "unknown key '$key'" }
+                }
+                "secrets" => pol.secret_rules.push(SecretRule {
                     env_var: e.key.clone(),
-                    allowed_hosts: toml_str_list(e.value),
+                    allowed_hosts: policy_strings(key, e.value)?,
                 })
+                _ => ()
             }
+        }
+        if section.key != "egress" && section.key != "bench" && section.key != "secrets" {
+            fail .InvalidPolicy { message: "unknown section [${section.key}]; expected [egress], [bench] or [secrets]" }
         }
     }
     pol

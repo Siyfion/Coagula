@@ -7,6 +7,15 @@ pub enum Error {
     PolicyDenied { message: str },
 }
 
+/// One plain-language sentence, without a type name or quoting.
+pub fn Error.describe(e: Error) -> str {
+    match e {
+        .InvalidHeader { name, message } => "Invalid header '$name': $message."
+        .HttpFailed { message } => message.clone()
+        .PolicyDenied { message } => message.clone()
+    }
+}
+
 pub fn to_http_method(m: coagula.core.HttpMethod) -> http.Method {
     match m {
         .Get => .Get
@@ -49,12 +58,15 @@ pub fn status_reason(code: u16) -> str {
 pub fn to_client_request(spec: coagula.core.RequestSpec) -> http.ClientRequest fails { Error } {
     let headers = http.ClientHeaders.new()
     let has_ua = false
+    let has_type = false
     for h in spec.headers {
         if !h.enabled {
             continue
         }
         if coagula.core.ascii_eq_ignore_case(h.name, "user-agent") {
             has_ua = true
+        } else if coagula.core.ascii_eq_ignore_case(h.name, "content-type") {
+            has_type = true
         }
         try {
             headers.append(h.name, h.value)?
@@ -67,6 +79,14 @@ pub fn to_client_request(spec: coagula.core.RequestSpec) -> http.ClientRequest f
             headers.append("User-Agent", "coagula/${coagula.core.VERSION}")?
         } catch {
             e => fail .InvalidHeader { name: "User-Agent", message: "$e" }
+        }
+    }
+
+    if !has_type && is_json_body(spec.body) {
+        try {
+            headers.append("Content-Type", "application/json")?
+        } catch {
+            e => fail .InvalidHeader { name: "Content-Type", message: "$e" }
         }
     }
 
@@ -89,6 +109,23 @@ pub fn to_client_request(spec: coagula.core.RequestSpec) -> http.ClientRequest f
         headers,
         body,
         timeout,
+        // The same limit compressed responses have once unpacked.
+        max_response_bytes: http.MAX_REPLY_BODY,
+    }
+}
+
+/// A body that is a whole JSON object or array is sent as JSON unless the caller says otherwise.
+priv fn is_json_body(body: str) -> bool {
+    let b: [u8] = body
+    let at = std.json.skip_ws(b, 0u64)
+    if at >= b.len() || (b[at] != 123u8 && b[at] != 91u8) {
+        return false
+    }
+    try {
+        std.json.skip_value(b, mut at)?
+        std.json.skip_ws(b, at) == b.len()
+    } catch {
+        std.json.Bad { .. } => false
     }
 }
 
@@ -112,18 +149,110 @@ priv fn is_binary_payload(headers: [coagula.core.Header], body: [u8]) -> bool {
     !std.bytes.is_valid_utf8(body)
 }
 
-priv fn execute_raw(spec: coagula.core.RequestSpec) -> coagula.core.ResponseData needs { http.Client } fails { Error } {
-    let req = to_client_request(spec)?
-    let t0 = std.perf.now_ns()
-    let resp = try {
-        if spec.follow_redirects {
-            http.execute_with_redirects(req, http.RedirectConfig {})?
-        } else {
-            http.Client.execute(req)?
+const MAX_REDIRECTS: u64 = 10u64
+
+/// What must hold for every address a request reaches, including the ones a server redirects to.
+priv struct Egress {
+    pub policy: coagula.core.EgressPolicy,
+    pub used_vars: Vec<str> = [],
+}
+
+priv fn holds_secret(value: str, secrets: [str]) -> bool {
+    for s in secrets {
+        if s.len() > 0u64 && value.contains(s) {
+            return true
         }
-    } catch {
-        e => fail .HttpFailed { message: e.describe() }
     }
+    false
+}
+
+priv fn same_origin(a: http.Url, b: http.Url) -> bool {
+    a.scheme == b.scheme && a.port == b.port && coagula.core.ascii_eq_ignore_case_any(a.host, b.host)
+}
+
+priv fn parse_hop_url(url: str) -> http.Url fails { Error } {
+    try { http.parse_url(url)? } catch {
+        _e => fail .HttpFailed { message: "Invalid URL '$url'." }
+    }
+}
+
+/// Sends `req` and follows redirects. Every hop is checked against the policy, and credentials
+/// (well-known headers, and any header that holds a known secret) stay with the original server.
+priv fn send_following(
+    spec: coagula.core.RequestSpec,
+    egress: Option<Egress>,
+    secrets: [str],
+) -> http.ClientResponse needs { http.Client } fails { Error } {
+    let cur = to_client_request(spec)?
+    let hops: u64 = 0u64
+    while true {
+        let resp = try { http.Client.execute(cur)? } catch {
+            e => fail .HttpFailed { message: e.describe() }
+        }
+        if !spec.follow_redirects || !http.is_redirect(resp.status) {
+            return resp
+        }
+        let location = resp.headers.get("location") ?? ""
+        if location.len() == 0u64 {
+            return resp
+        }
+        if hops >= MAX_REDIRECTS {
+            fail .HttpFailed { message: "Stopped after $MAX_REDIRECTS redirects. Retry with follow_redirects=false to see the Location header." }
+        }
+        hops += 1u64
+        let from = parse_hop_url(cur.url)?
+        let was_method = cur.method
+        let next_opt = try {
+            http.redirect_next_request(resp.status, from.scheme, from.host, from.port, location, move cur)?
+        } catch {
+            e => fail .HttpFailed { message: e.describe() }
+        }
+        let next = next_opt ?? return resp
+        let to = parse_hop_url(next.url)?
+        let crossing = !same_origin(from, to)
+        if crossing {
+            let kept = http.ClientHeaders.new()
+            for h in next.headers.entries() {
+                let value = std.text.from_utf8_slice(h.value.view_of()) ?? ""
+                if !coagula.core.is_sensitive_header(h.name) && !holds_secret(value, secrets) {
+                    try { kept.append_bytes(h.name, h.value.view_of())? } catch {
+                        e => fail .InvalidHeader { name: h.name.clone(), message: "$e" }
+                    }
+                }
+            }
+            next.headers = kept
+        }
+        if egress is .Some(eg) {
+            let has_body = match next.body {
+                .Empty => false
+                _ => true
+            }
+            let no_vars: Vec<str> = []
+            let hop = coagula.core.RequestSpec {
+                method: if next.method == was_method { spec.method } else { .Get },
+                url: next.url.clone(),
+            }
+            // With the credential headers gone, only a resent body can carry a secret elsewhere.
+            let carried = if crossing && !has_body { no_vars.view_of() } else { eg.used_vars.view_of() }
+            try { coagula.core.check_policy_request(eg.policy, hop, carried)? } catch {
+                e => {
+                    let shown = coagula.core.redact_url_credentials(coagula.core.redact_secrets(next.url, secrets))
+                    fail .PolicyDenied { message: "Redirect to '$shown' refused. ${e.describe()} Retry with follow_redirects=false to see the Location header." }
+                }
+            }
+        }
+        cur = next
+    }
+    fail .HttpFailed { message: "Request did not complete." }
+}
+
+priv fn execute_raw(
+    spec: coagula.core.RequestSpec,
+    egress: Option<Egress>,
+    secrets: [str],
+) -> coagula.core.ResponseData needs { http.Client } fails { Error } {
+    let t0 = std.perf.now_ns()
+    let resp = send_following(spec, egress, secrets)?
     let t1 = std.perf.now_ns()
     let total_ns = if t1 >= t0 { t1 - t0 } else { 0u64 }
 
@@ -154,9 +283,9 @@ priv fn execute_raw(spec: coagula.core.RequestSpec) -> coagula.core.ResponseData
 /// and structurally scrubs sensitive response headers and reflected request credentials
 /// BEFORE any caller can truncate, shape, or log the response.
 pub fn execute_request(spec: coagula.core.RequestSpec) -> coagula.core.ResponseData needs { http.Client } fails { Error } {
-    let raw = execute_raw(spec)?
     let implicit_secrets = coagula.core.extract_request_secrets(spec)
-    coagula.core.scrub_response(raw, implicit_secrets.view_of())
+    let raw = execute_raw(spec, .None, implicit_secrets.view_of())?
+    coagula.core.scrub_response(move raw, implicit_secrets.view_of())
 }
 
 @derive(Eq, Show)
@@ -174,61 +303,38 @@ pub fn execute_with_env(
     spec: coagula.core.RequestSpec,
     env: coagula.core.Environment,
 ) -> ExecutionOutcome needs { http.Client } fails { Error } {
-    let resolved = coagula.core.resolve_request(spec, env)
-    let raw_resp = execute_raw(resolved.spec)?
-    let safe_resp = coagula.core.scrub_response(raw_resp, resolved.secrets_used.view_of())
-    let scrubbed = coagula.core.scrub_request(resolved.spec, resolved.secrets_used.view_of())
-    ExecutionOutcome {
-        scrubbed_request: scrubbed,
-        response: safe_resp,
-        secrets_used: resolved.secrets_used,
-        missing_vars: resolved.missing_vars,
-    }
+    run_resolved(coagula.core.resolve_request(spec, env), .None)?
 }
 
-priv fn collect_referenced_env_vars(spec: coagula.core.RequestSpec, env: coagula.core.Environment) -> Vec<str> {
-    let used: Vec<str> = []
-    for v in env.vars {
-        let needle = "{{${v.key}}}"
-        let hit = spec.url.contains(needle) || spec.body.contains(needle)
-        if !hit {
-            for h in spec.headers {
-                if h.enabled && (h.name.contains(needle) || h.value.contains(needle)) {
-                    hit = true
-                    break
-                }
-            }
-        }
-        if hit {
-            used.push(v.key.clone())
-        }
+priv fn run_resolved(
+    resolved: coagula.core.ResolvedRequest,
+    egress: Option<Egress>,
+) -> ExecutionOutcome needs { http.Client } fails { Error } {
+    let secrets = resolved.secrets_used.view_of()
+    let raw_resp = execute_raw(resolved.spec, egress, secrets)?
+    ExecutionOutcome {
+        scrubbed_request: coagula.core.scrub_request(resolved.spec, secrets),
+        response: coagula.core.scrub_response(move raw_resp, secrets),
+        secrets_used: resolved.secrets_used.clone(),
+        missing_vars: resolved.missing_vars.clone(),
     }
-    used
 }
 
 /// Policy-enforced request execution: checks URL/SSRF/cloud IMDS, HTTP method,
-/// and domain-bound secret exfiltration rules BEFORE issuing any network traffic.
+/// and domain-bound secret exfiltration rules BEFORE issuing any network traffic,
+/// and again for every redirect.
 pub fn execute_with_env_and_policy(
     spec: coagula.core.RequestSpec,
     env: coagula.core.Environment,
     policy: coagula.core.EgressPolicy,
 ) -> ExecutionOutcome needs { http.Client } fails { Error } {
-    let used_vars = collect_referenced_env_vars(spec, env)
     let resolved = coagula.core.resolve_request(spec, env)
     try {
-        coagula.core.check_policy_request(policy, resolved.spec, used_vars.view_of())?
+        coagula.core.check_policy_request(policy, resolved.spec, resolved.used_vars.view_of())?
     } catch {
-        e => fail .PolicyDenied { message: "$e" }
+        e => fail .PolicyDenied { message: e.describe() }
     }
-    let raw_resp = execute_raw(resolved.spec)?
-    let safe_resp = coagula.core.scrub_response(raw_resp, resolved.secrets_used.view_of())
-    let scrubbed = coagula.core.scrub_request(resolved.spec, resolved.secrets_used.view_of())
-    ExecutionOutcome {
-        scrubbed_request: scrubbed,
-        response: safe_resp,
-        secrets_used: resolved.secrets_used,
-        missing_vars: resolved.missing_vars,
-    }
+    run_resolved(resolved, .Some(Egress { policy: policy.clone(), used_vars: resolved.used_vars.clone() }))?
 }
 
 /// Fires two requests concurrently inside a Blood structured concurrency `all { ... }`
@@ -243,6 +349,16 @@ pub fn diff_parallel(
     diff_parallel_with_options(left_label, left_req, right_label, right_req, empty.view_of(), 0u64)?
 }
 
+priv fn execute_diff_side(
+    spec: coagula.core.RequestSpec,
+    policy: Option<coagula.core.EgressPolicy>,
+) -> coagula.core.ResponseData needs { http.Client } fails { Error } {
+    if policy is .Some(p) {
+        return execute_with_env_and_policy(spec, coagula.core.Environment.new("diff"), p)?.response
+    }
+    execute_request(spec)?
+}
+
 /// Fires two requests concurrently, scrubs secrets from both responses, strips any
 /// `ignore_fields` volatile keys, and returns a bounded unified diff.
 pub fn diff_parallel_with_options(
@@ -252,10 +368,11 @@ pub fn diff_parallel_with_options(
     right_req: coagula.core.RequestSpec,
     ignore_fields: [str],
     max_diff_bytes: u64,
+    policy: Option<coagula.core.EgressPolicy> = .None,
 ) -> coagula.core.ResponseDiff needs { http.Client, std.tasks.Tasks } fails { Error } {
     let pair = all {
-        execute_request(left_req)?,
-        execute_request(right_req)?,
+        execute_diff_side(left_req, policy)?,
+        execute_diff_side(right_req, policy)?,
     }
     coagula.core.diff_responses_with_options(left_label, pair.0, right_label, pair.1, ignore_fields, max_diff_bytes)
 }

@@ -1,0 +1,106 @@
+namespace coagula.engine
+
+/// Regression tests for where credentials may go.
+priv fn go_to(path: str, location: str) -> http.StubRoute fails { http.InvalidHeader } {
+    let h = http.ClientHeaders.new()
+    h.append("Location", location)?
+    http.StubRoute.ok(.Get, .Url { url: path.clone() }, 302u16, move h, [])
+}
+
+priv fn hops() -> http.ClientStubConfig fails { http.InvalidHeader } {
+    http.ClientStubConfig.empty()
+        .with_route(go_to("https://api.test/away", "https://other.test/end")?)
+        .with_route(go_to("https://api.test/near", "/end")?)
+        .with_route(go_to("https://api.test/inside", "https://169.254.169.254/latest/meta-data/")?)
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/end" }, 200u16, "{\"ok\":true}"))
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/login" }, 200u16, "{\"token\":\"tok_from_login_123456\"}"))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/echo" }, 500u16, "{\"seen\":\"tok_from_login_123456\"}"))
+}
+
+priv fn with_token() -> coagula.core.Environment {
+    let env = coagula.core.Environment.new("dev")
+    env.set("TOKEN", "tok_secret_xyz_long_12345", true)
+    env
+}
+
+priv fn credentialed(url: str) -> coagula.core.RequestSpec {
+    let req = coagula.core.RequestSpec.new(.Get, url)
+    req.add_header("Authorization", "Bearer {{TOKEN}}")
+    req.add_header("X-Custom", "{{TOKEN}}")
+    req.add_header("X-Trace", "plain")
+    req
+}
+
+test "a redirect to another server drops every header that carries a credential" {
+    provide { http.Client.Stub(hops()?) } {
+        let _ = execute_with_env(credentialed("https://api.test/away"), with_token())?
+        let _ = execute_with_env(credentialed("https://api.test/near"), with_token())?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 4u64
+        assert sent[1].url == "https://other.test/end"
+        assert !sent[1].headers.contains("authorization")
+        assert !sent[1].headers.contains("x-custom")
+        assert sent[1].headers.get("x-trace") == .Some("plain")
+        // The same server keeps them.
+        assert sent[3].headers.contains("authorization")
+        assert sent[3].headers.contains("x-custom")
+    }
+}
+
+test "the policy checks where a redirect leads before following it" {
+    provide { http.Client.Stub(hops()?) } {
+        let pol = coagula.core.EgressPolicy.mcp_default()
+        let why = try {
+            let _ = execute_with_env_and_policy(coagula.core.RequestSpec.new(.Get, "https://api.test/inside"), with_token(), pol)?
+            ""
+        } catch {
+            e => e.describe()
+        }
+        assert why.contains("Redirect to")
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        let req = coagula.core.RequestSpec.new(.Get, "https://api.test/inside")
+        req.follow_redirects = false
+        assert execute_with_env_and_policy(req, with_token(), pol)?.response.status == 302u16
+    }
+}
+
+priv fn keyed_step(url: str) -> coagula.core.WorkflowSpec {
+    coagula.core.WorkflowSpec {
+        name: "w",
+        steps: [coagula.core.WorkflowStep { url: url.clone(), headers: [coagula.core.Header { name: "X-Key", value: "{{TOKEN}}" }] }],
+    }
+}
+
+test "steps written by the caller can only send a saved secret to the collection's servers" {
+    provide { std.sys.Host, http.Client.Stub(hops()?) } {
+        let col = coagula.core.Collection { base_url: "https://api.test", requests: [coagula.core.RequestSpec.new(.Get, "/end")] }
+        let pol = restrict_secrets_to_collection(coagula.core.EgressPolicy.mcp_default(), col, with_token())
+        let home = run_workflow(keyed_step("https://api.test/end"), .Some(col.clone()), with_token(), pol)
+        assert home.passed
+        let away = run_workflow(keyed_step("https://other.test/end"), .Some(col), with_token(), pol)
+        assert !away.passed
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "a failing workflow step reports neither saved nor extracted secrets" {
+    provide { std.sys.Host, http.Client.Stub(hops()?) } {
+        let wf = coagula.core.WorkflowSpec {
+            name: "w",
+            steps: [
+                coagula.core.WorkflowStep {
+                    method: "POST",
+                    url: "https://api.test/login",
+                    extract: [coagula.core.WorkflowExtract { var_name: "T", json_path: "token", secret: true }],
+                },
+                coagula.core.WorkflowStep { url: "https://api.test/echo?t={{T}}&k={{TOKEN}}", assert_status: 200u16 },
+            ],
+        }
+        let r = run_workflow(wf, .None, with_token(), coagula.core.EgressPolicy.mcp_default())
+        assert !r.passed && r.completed_steps == 1u64
+        let shown = std.json.encode(r)
+        assert !shown.contains("tok_from_login_123456")
+        assert !shown.contains("tok_secret_xyz")
+    }
+}

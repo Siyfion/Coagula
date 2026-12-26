@@ -1,0 +1,119 @@
+namespace coagula.core
+
+priv fn denies(pol: EgressPolicy, url: str) -> bool {
+    try { let _ = check_policy_url(pol, url)?; false } catch { e => e.describe().len() > 0u64 }
+}
+
+test "private address checks cover every IPv6 spelling without blocking public names" {
+    let pol = EgressPolicy.mcp_default()
+    assert denies(pol, "http://[::ffff:7f00:1]:80/")
+    assert denies(pol, "http://[0:0:0:0:0:ffff:127.0.0.1]/")
+    assert denies(pol, "http://[0000::1]/")
+    assert denies(pol, "http://[fd12:3456::1]/")
+    assert denies(pol, "http://[fe90::1]/")
+    assert denies(pol, "http://127.0.0.1\\@example.com/")
+    // Names that merely start with fc/fd are public.
+    assert !denies(pol, "https://fda.gov/")
+    assert !denies(pol, "https://fc-example.com/")
+    assert !denies(pol, "https://[2606:4700:4700::1111]/")
+    // Metadata stays blocked in mapped form even when private addresses are allowed.
+    let dev = EgressPolicy.local_dev()
+    assert denies(dev, "http://[::ffff:169.254.169.254]/")
+    assert denies(dev, "http://[0:0:0:0:0:ffff:a9fe:a9fe]/")
+    assert !denies(dev, "http://127.0.0.1:8080/")
+}
+
+test "secret rules apply to spaced placeholders and to aliases of the bound OS variable" {
+    let env = Environment.new("dev")
+    env.set_os_env("MYTOK", "MYTOK")
+    env.set_os_env("ALIAS", "MYTOK")
+    for v in mut env.vars { v.value = "tok-supersecret-0123456789" }
+    let pol = parse_policy_toml("[secrets]\nMYTOK = [\"api.good.example\"]\n")?
+    for tpl in ["{{MYTOK}}", "{{ MYTOK }}", "{{ALIAS}}"] {
+        let req = RequestSpec.new(.Get, "https://evil.example/")
+        req.add_header("X-T", tpl)
+        let r = resolve_request(req, env)
+        assert r.spec.headers[0].value == "tok-supersecret-0123456789"
+        let blocked = try { check_policy_request(pol, r.spec, r.used_vars.view_of())?; false } catch { e => e.describe().len() > 0u64 }
+        assert blocked
+    }
+}
+
+test "policy files with unknown keys, unknown sections or wrong types are rejected" {
+    for src in ["[egress]\nallowed_host = [\"a\"]\n", "[egres]\n", "[egress]\nallow_private_ips = \"no\"\n", "[egress]\nallowed_hosts = \"a\"\n", "[bench]\nmax_requests = 0\n"] {
+        let bad = try { let _ = parse_policy_toml(src)?; false } catch { e => e.describe().len() > 0u64 }
+        assert bad
+    }
+}
+
+test "redaction covers a token cut off at any length" {
+    let secret = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzZWNyZXR1c2VyIn0.SIG"
+    let secrets: Vec<str> = [secret.clone()]
+    assert redact_secrets("a $secret b", secrets.view_of()) == "a [REDACTED] b"
+    assert redact_secrets("a ${secret[0..36]}... b", secrets.view_of()) == "a [REDACTED]... b"
+    assert redact_secrets("no hit", secrets.view_of()) == "no hit"
+}
+
+test "stored previews hide credential fields the caller never declared" {
+    let j = redact_credential_fields("{\"access_token\":\"abc.def\",\"token_type\":\"bearer\",\"password\" : \"p\\\"w\",\"n\":1,\"api_key\":\"cut-of")
+    assert j == "{\"access_token\":\"[REDACTED]\",\"token_type\":\"bearer\",\"password\" : \"[REDACTED]\",\"n\":1,\"api_key\":\"[REDACTED]\""
+    assert redact_url_credentials("https://x.dev/a?q=1&api_key=SECRET&page_token=t#f") == "https://x.dev/a?q=1&api_key=[REDACTED]&page_token=t#f"
+    assert redact_url_credentials("https://x.dev/a") == "https://x.dev/a"
+}
+
+test "saving a collection keeps workflows, timeouts, redirect policy and disabled headers" {
+    let src = "name = \"demo\"\nbase_url = \"http://localhost:8080\"\n\n[[request]]\nname = \"slow\"\nmethod = \"POST\"\nurl = \"/slow\"\ntimeout_ms = 90000\nfollow_redirects = false\n[request.headers]\nA = \"1\"\n[request.disabled_headers]\nB = \"2\"\n\n[[workflow]]\nname = \"wf\"\ndescription = \"d\"\n[[workflow.step]]\nname = \"login\"\nmethod = \"POST\"\nurl = \"/login\"\nbody = \"{}\"\nassert_status = 200\nassert_path = \"ok\"\nassert_contains = \"true\"\nmax_retries = 2\n[workflow.step.headers]\nX = \"y\"\n[workflow.step.extract]\nTOK = \"secret:access_token\"\nUID = \"id\"\n[[workflow.step]]\nname = \"use\"\nrequest = \"slow\"\n"
+    let col = parse_collection_toml(src)?
+    assert col.requests[0].timeout_ms == 90000u64
+    assert !col.requests[0].headers[1].enabled
+    assert col.workflows.len() == 1u64
+    assert col.workflows[0].steps[0].extract.len() == 2u64
+    assert col.workflows[0].steps[0].headers[0].value == "y"
+    let again = parse_collection_toml(serialize_collection_toml(col))?
+    assert again == col
+}
+
+test "relative request URLs use the collection base_url" {
+    assert join_base_url("http://h:1/api/", "/users") == "http://h:1/api/users"
+    assert join_base_url("http://h:1", "/users") == "http://h:1/users"
+    assert join_base_url("http://h:1", "https://other/x") == "https://other/x"
+    assert join_base_url("", "/users") == "/users"
+}
+
+test "paths accept dotted indexes, quoted keys, negative slices and sparse wildcards" {
+    let b: [u8] = "{\"items\":[{\"id\":1,\"meta\":{\"a\":1}},{\"id\":2},{\"id\":3}],\"a.b\":7,\"m\":{\"0\":\"zero\"}}"
+    assert extract_json_path(b, "items.0.id")? == "1"
+    assert extract_json_path(b, "m.0")? == "\"zero\""
+    assert extract_json_path(b, "items[-2:].id")? == "[2,3]"
+    assert extract_json_path(b, "items[:-1].id")? == "[1,2]"
+    assert extract_json_path(b, "[\"a.b\"]")? == "7"
+    assert extract_json_path(b, "$[\"items\"][1].id")? == "2"
+    assert extract_json_path(b, "items[*].meta.a")? == "[1,null,null]"
+    // A path no element has is still an error, with its hint.
+    let hint = try { extract_json_path(b, "items[*].nope")? } catch {
+        ExtractError.NotFound { available_keys, .. } => available_keys[0].clone()
+        e => e.describe()
+    }
+    assert hint == "id"
+}
+
+priv fn curl_error(cmd: str) -> str {
+    try { let _ = parse_curl(cmd)?; "" } catch { e => e.describe() }
+}
+
+test "curl import handles attached and combined flags and refuses what it cannot represent" {
+    let r = parse_curl("curl -sSL -XPUT -H'A: b' -u me:pw --max-time 5 --compressed -o /dev/null 'https://x.dev/a' -d'{}'")?
+    assert r.method == .Put
+    assert r.url == "https://x.dev/a"
+    assert r.body == "{}"
+    assert r.timeout_ms == 5000u64
+    assert r.header_value("a") == .Some("b")
+    assert r.header_value("authorization") == .Some("Basic bWU6cHc=")
+    let g = parse_curl("curl -G https://x.dev/a -d q=1 -d r=2")?
+    assert g.method == .Get
+    assert g.url == "https://x.dev/a?q=1&r=2"
+    assert g.body == ""
+    assert curl_error("curl -F a=b https://x.dev").contains("-F")
+    assert curl_error("curl --proxy p https://x.dev").contains("--proxy")
+    assert curl_error("curl -d @body.json https://x.dev").contains("@body.json")
+}

@@ -1,0 +1,139 @@
+/// Network work for the desktop app. It runs beside the window so a slow server never freezes it.
+namespace coagula.ui
+
+pub const FAILED_SEND: str = "Request failed"
+
+@derive(Eq, Show)
+pub enum JobKind {
+    Send,
+    Diff { url: str, ignores: Vec<str> },
+    Bench { requests: u64, concurrency: u64 },
+}
+
+@derive(Eq, Show)
+pub struct Job {
+    pub id: u64,
+    /// The `Slot.id` of the request it was started for.
+    pub slot: u64,
+    pub req: coagula.core.RequestSpec,
+    pub env: coagula.core.Environment,
+    /// OS variables the environment asks for that are not set.
+    pub unset_env: Vec<str>,
+    pub kind: JobKind,
+}
+
+pub struct JobDone {
+    pub id: u64,
+    pub slot: u64,
+    pub result: JobResult,
+}
+
+pub enum JobResult {
+    Sent {
+        outcome: coagula.engine.ExecutionOutcome,
+        pretty: str,
+        lines: Vec<CodeLine>,
+        shape: str,
+        shape_lines: Vec<CodeLine>,
+        graphql_error: str,
+        warning: str,
+    },
+    Compared { diff: coagula.core.ResponseDiff, lines: Vec<DiffLine> },
+    Benched { report: coagula.core.BenchReport },
+    Failed { what: str, message: str },
+}
+
+pub fn run_job(job: Job) -> JobDone needs { http.Client, std.tasks.Tasks } {
+    let result = match job.kind {
+        .Send => run_send(job)
+        .Diff { url, ignores } => run_diff(job, url, ignores.view_of())
+        .Bench { requests, concurrency } => {
+            let resolved = coagula.core.resolve_request(job.req, job.env)
+            JobResult.Benched { report: coagula.engine.run_bench(resolved.spec, requests, concurrency) }
+        }
+    }
+    JobDone { id: job.id, slot: job.slot, result }
+}
+
+priv fn run_send(job: Job) -> JobResult needs { http.Client } {
+    let outcome = try { coagula.engine.execute_with_env(job.req, job.env)? } catch {
+        e => return .Failed { what: FAILED_SEND, message: e.describe() }
+    }
+    let raw = outcome.response.body_text()
+    let pretty = try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw }
+    let shape = try { coagula.core.extract_json_shape(outcome.response.body.view_of())? } catch {
+        std.json.Bad { .. } => "(not JSON)"
+    }
+    let graphql_error = if coagula.core.parse_graphql_body(job.req.body) is .Some(_) {
+        if coagula.core.detect_graphql_errors(outcome.response.body.view_of()) is .Some(msg) { "GraphQL: $msg" } else { "" }
+    } else {
+        ""
+    }
+    let used = coagula.core.resolve_request(job.req, job.env).used_vars
+    let unset: Vec<str> = []
+    for name in job.unset_env {
+        if used.contains(name) { unset.push(name.clone()) }
+    }
+    let warning = missing_warning(unset.view_of(), outcome.missing_vars.view_of())
+    .Sent {
+        lines: code_lines(pretty, true),
+        shape_lines: code_lines(shape, false),
+        outcome,
+        pretty,
+        shape,
+        graphql_error,
+        warning,
+    }
+}
+
+priv fn run_diff(job: Job, url: str, ignores: [str]) -> JobResult needs { http.Client, std.tasks.Tasks } {
+    let left = coagula.core.resolve_request(job.req, job.env)
+    let other = job.req.clone()
+    other.url = url.clone()
+    let right = coagula.core.resolve_request(other, job.env)
+    let diff = try {
+        coagula.engine.diff_parallel_with_options("this request", left.spec, "other", right.spec, ignores, 0u64)?
+    } catch {
+        e => return .Failed { what: "Comparison failed", message: e.describe() }
+    }
+    let lines = diff_lines(diff)
+    .Compared { diff, lines }
+}
+
+priv fn missing_warning(unset_env: [str], missing: [str]) -> str {
+    let parts: Vec<str> = []
+    if unset_env.len() > 0u64 {
+        parts.push("Not set in your shell: ${coagula.core.join_comma(unset_env)}")
+    }
+    if missing.len() > 0u64 {
+        parts.push("Unknown variables sent as written: ${coagula.core.join_comma(missing)}")
+    }
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    for i in 0..parts.len() {
+        if i > 0u64 { out.push_str("  ·  ") }
+        out.push_str(parts[i])
+    }
+    out.to_str() ?? ""
+}
+
+/// Returns once job `id` (or a later one) is cancelled, or the window has closed.
+priv fn wait_for_cancel(cancels: std.sync.Channel<u64>, job: Job) -> JobDone {
+    loop {
+        let id = cancels.recv() catch { std.sync.ChannelClosed { .. } => break }
+        if id >= job.id { break }
+    }
+    JobDone { id: job.id, slot: job.slot, result: .Failed { what: "Cancelled", message: "" } }
+}
+
+/// Runs jobs one at a time until `jobs` is closed. Cancelling one closes its connections.
+pub fn work(
+    jobs: std.sync.Channel<Job>,
+    cancels: std.sync.Channel<u64>,
+    done: std.sync.Channel<JobDone>,
+) needs { http.Client, std.tasks.Tasks } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let finished = race { run_job(job), wait_for_cancel(cancels, job) }
+        let _ = done.try_send(move finished)
+    }
+}

@@ -22,25 +22,147 @@ priv fn write_out(text: str) needs { std.sys.Stdio } {
 }
 
 priv fn print_line(text: str) needs { std.sys.Stdio } {
-    write_out("$text\n")
+    // A second small write beats copying a multi-megabyte body to append one byte.
+    if text.len() > 65536u64 {
+        write_out(text)
+        write_out("\n")
+    } else {
+        write_out("$text\n")
+    }
 }
 
-priv fn default_color() -> bool needs { std.sys.Env } {
+/// A command line that cannot be run. An empty message asks for the help text.
+priv struct Usage {
+    pub message: str,
+}
+
+/// Walks a command's arguments.
+priv struct Args {
+    pub items: Vec<str>,
+    pub at: u64 = 0u64,
+}
+
+priv fn Args.next(mut a: Args) -> Option<str> {
+    if a.at >= a.items.len() {
+        return .None
+    }
+    a.at += 1u64
+    .Some(a.items[a.at - 1u64].clone())
+}
+
+/// The value that follows `flag`.
+priv fn Args.value(mut a: Args, flag: str) -> str fails { Usage } {
+    a.next() ?? fail Usage { message: "'$flag' needs a value" }
+}
+
+priv fn Args.number(mut a: Args, flag: str) -> u64 fails { Usage } {
+    let raw = a.value(flag)?
+    std.num.parse_u64(raw) ?? fail Usage { message: "'$flag' needs a whole number, got '$raw'" }
+}
+
+priv fn unknown_flag(flag: str) -> Usage {
+    if flag == "--help" || flag == "-h" {
+        return Usage { message: "" }
+    }
+    Usage { message: "unknown flag or argument '$flag' (see coagula --help)" }
+}
+
+/// Colour only for a person at a terminal: escape codes corrupt piped and captured output.
+priv fn default_color(fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio } {
     match std.sys.Env.var("NO_COLOR") {
-        .Some(v) => v.len() == 0u64
-        .None => true
+        .Some(v) => v.len() == 0u64 && std.sys.Stdio.is_tty(fd)
+        .None => std.sys.Stdio.is_tty(fd)
     }
 }
 
-priv fn join_names(items: [str]) -> str {
-    let out = std.bytes.Bytes.with_capacity(64u64)
-    for i in 0..items.len() {
-        if i > 0u64 {
-            out.push_str(", ")
+const EXIT_FAILED: u8 = 1u8
+const EXIT_USAGE: u8 = 2u8
+/// Same code as curl --fail.
+const EXIT_HTTP_ERROR: u8 = 22u8
+
+/// How a response is printed and kept; shared by every command that sends one request.
+priv struct OutputFlags {
+    pub json: bool = false,
+    pub shape: bool = false,
+    pub headers: bool = false,
+    pub fail_on_error: bool = false,
+    pub color: bool = false,
+    pub extract: str = "",
+    pub max_bytes: u64 = 0u64,
+    pub save: bool = false,
+    pub db: str = "coagula-history.db",
+}
+
+/// Takes `flag` when it is an output flag; returns false when it is something else.
+priv fn OutputFlags.take(mut o: OutputFlags, flag: str, mut args: Args) -> bool fails { Usage } {
+    match flag {
+        "--json" => o.json = true
+        "--shape" => o.shape = true
+        "-i" | "--headers" => o.headers = true
+        "-f" | "--fail" => o.fail_on_error = true
+        "--no-color" => o.color = false
+        "--save-history" => o.save = true
+        "--extract" => {
+            o.extract = args.value(flag)?
+            try { coagula.core.check_json_path(o.extract)? } catch {
+                e => fail Usage { message: e.describe() }
+            }
         }
-        out.push_str(items[i])
+        "--max-bytes" => o.max_bytes = args.number(flag)?
+        "--db" => o.db = args.value(flag)?
+        _ => return false
     }
-    out.to_str() ?? ""
+    true
+}
+
+priv fn parse_header_flag(raw: str) -> coagula.core.Header fails { Usage } {
+    split_header(raw) ?? fail Usage { message: "invalid header '$raw' (expected 'Name: Value')" }
+}
+
+priv fn parse_method_flag(raw: str) -> coagula.core.HttpMethod fails { Usage } {
+    coagula.core.HttpMethod.from_str(raw) ?? fail Usage { message: "invalid HTTP method '$raw'" }
+}
+
+/// Takes `flag` when it describes the request itself: method, headers, body, timeout.
+priv fn take_request_flag(
+    mut req: coagula.core.RequestSpec,
+    flag: str,
+    mut args: Args,
+) -> bool needs { std.sys.Fs } fails { Usage } {
+    match flag {
+        "-X" | "--method" | "--request" => req.method = parse_method_flag(args.value(flag)?)?
+        "-H" | "--header" => req.headers.push(parse_header_flag(args.value(flag)?)?)
+        "-d" | "--data" => req.body = load_arg_or_file(args.value(flag)?)?
+        "--json-body" => {
+            req.body = load_arg_or_file(args.value(flag)?)?
+            if req.header_value("content-type") is .None {
+                req.add_header("Content-Type", "application/json")
+            }
+        }
+        "--timeout" => req.timeout_ms = args.number(flag)?
+        "--no-redirects" => req.follow_redirects = false
+        _ => return false
+    }
+    true
+}
+
+/// Reads `@file` arguments. A file that cannot be read stops the command: sending an empty body
+/// instead would be worse than sending nothing.
+priv fn load_arg_or_file(raw: str) -> str needs { std.sys.Fs } fails { Usage } {
+    if !raw.starts_with("@") || raw.len() == 1u64 {
+        return raw.clone()
+    }
+    let b: [u8] = raw
+    let path = std.text.from_utf8_slice(b[1..b.len()]) ?? ""
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Usage { message: "cannot read '$path': $kind" }
+        std.Malformed { .. } => fail Usage { message: "'$path' is not valid UTF-8" }
+    }
+}
+
+priv fn complain(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("coagula: $text")
+    EXIT_FAILED
 }
 
 priv fn split_header(raw: str) -> Option<coagula.core.Header> {
@@ -82,15 +204,15 @@ priv fn print_help(use_color: bool) needs { std.sys.Stdio } {
     out.push_str(bright)
     out.push_str("USAGE:\n")
     out.push_str(reset)
-    out.push_str("  coagula <METHOD> <URL> [flags]              Send HTTP request (curl-ergonomic)\n")
+    out.push_str("  coagula [METHOD] <URL> [flags]              Send an HTTP request\n")
     out.push_str("  coagula graphql <URL> <QUERY|@file> [flags] Send GraphQL query/mutation\n")
     out.push_str("  coagula run <file.coag.toml> <req> [flags]  Execute saved collection request\n")
-    out.push_str("  coagula bench <URL> [-n 1000] [-c 32]       Structured concurrent load test\n")
+    out.push_str("  coagula bench <URL> [-n 100] [-c 16]        Load test (defaults: 100 requests, 16 at once)\n")
     out.push_str("  coagula race <URL> [-n 16] [-X POST]        Barrier-synchronized race hunter\n")
     out.push_str("  coagula diff <LEFT_URL> <RIGHT_URL>         Parallel staging-vs-prod JSON diff\n")
     out.push_str("  coagula workflow <file.coag.toml> <name>    Run multi-step API workflow\n")
     out.push_str("  coagula import curl \"<cmd>\" [--toml|--json] Convert curl command to Coagula\n")
-    out.push_str("  coagula shape <file.json | -> [--depth 4]   Zero-DOM JSON schema summary\n")
+    out.push_str("  coagula shape <file.json | -> [--depth 4]   Outline of keys and types\n")
     out.push_str("  coagula history [--search Q] [--limit 20]   Query redacted SQLite history\n")
     out.push_str("  coagula mcp [--policy file.toml]            Start policy-enforced stdio MCP server\n")
     out.push_str("  coagula tui [file.coag.toml]                Launch interactive Terminal UI\n")
@@ -101,97 +223,92 @@ priv fn print_help(use_color: bool) needs { std.sys.Stdio } {
     out.push_str(reset)
     out.push_str("  -H \"Key: Value\"      Add request header (repeatable)\n")
     out.push_str("  -d, --data <BODY>    Request body text (or @path/to/file)\n")
+    out.push_str("  -X, --method <VERB>  Request method\n")
     out.push_str("  --json-body <JSON>   Request body + Content-Type: application/json\n")
+    out.push_str("  --timeout <MS>       Give up after this many milliseconds (default 30000)\n")
     out.push_str("  --json               Emit stable machine-readable JSON output\n")
-    out.push_str("  --shape              Emit compact zero-DOM JSON schema (ultra-token-efficient)\n")
-    out.push_str("  --extract <PATH>     Extract JSON path (supports [-1], [*], [a:b])\n")
+    out.push_str("  --shape              Print only the outline of keys and types\n")
+    out.push_str("  --extract <PATH>     Print one value: a.b, [0], [-1], [*], [1:3], [\"odd.key\"]\n")
+    out.push_str("  --max-bytes <N>      Stop printing after N bytes\n")
+    out.push_str("  -f, --fail           Exit 22 when the status is 400 or above\n")
     out.push_str("  --headers, -i        Include response headers in output\n")
     out.push_str("  --no-redirects       Disable automatic HTTP redirect following\n")
-    out.push_str("  --env <NAME>         Environment name for `run`\n")
+    out.push_str("  --env <NAME>         Environment for `run` and `workflow`\n")
+    out.push_str("  --var <KEY=VALUE>    Set a {{KEY}} placeholder for `run` (repeatable)\n")
     out.push_str("  --ignore <FIELD>     Ignore volatile JSON key/path in `diff` (repeatable)\n")
     out.push_str("  --policy <FILE>      Load coagula-policy.toml egress policy for `mcp`\n")
     out.push_str("  --allow-private-ips  Allow localhost/RFC1918 targets in `mcp`\n")
     out.push_str("  --save-history       Persist scrubbed request to shared WAL SQLite history\n")
     out.push_str("  --db <PATH>          SQLite history path (default: coagula-history.db)\n")
     out.push_str("  --no-color           Disable ANSI colors (also honors NO_COLOR)\n")
+    out.push_str("\n")
+    out.push_str(bright)
+    out.push_str("EXIT CODES:\n")
+    out.push_str(reset)
+    out.push_str("  0 done   1 failed   2 bad command line   22 HTTP error with --fail\n")
     write_out(out.to_str() ?? "")
 }
 
-priv fn render_response_output(
-    resp: coagula.core.ResponseData,
-    as_json: bool,
-    as_shape: bool,
-    extract_path: str,
-    show_headers: bool,
-    use_color: bool,
-    secrets: [str],
-) -> u8 needs { std.sys.Stdio } {
-    let red = if use_color { "\x1b[1;38;2;225;29;72m" } else { "" }
-    let ok = if use_color { "\x1b[1;38;2;34;197;94m" } else { "" }
-    let dim = if use_color { "\x1b[38;2;142;142;158m" } else { "" }
-    let reset = if use_color { "\x1b[0m" } else { "" }
+/// Prints at most `max_bytes` of `text` (0 = all) and says so when it stops early.
+priv fn print_capped(text: str, max_bytes: u64) needs { std.sys.Stdio } {
+    let b: [u8] = text
+    if max_bytes == 0u64 || b.len() <= max_bytes {
+        print_line(text)
+        return
+    }
+    let cut = max_bytes
+    while cut > 0u64 && (b[cut] & 192u8) == 128u8 {
+        cut -= 1u64
+    }
+    print_line(std.text.from_utf8_slice(b[0..cut]) ?? "")
+    std.sys.Stdio.eprintln("coagula: showing $cut of ${b.len()} bytes (--max-bytes)")
+}
 
-    if extract_path.len() > 0u64 {
-        let extracted = try {
-            coagula.core.extract_json_path(resp.body.view_of(), extract_path)?
-        } catch {
-            coagula.core.ExtractError.NotFound { path, available_keys } => {
-                if available_keys.len() > 0u64 {
-                    std.sys.Stdio.eprintln("coagula: extract path '$path' not found (available keys: ${join_names(available_keys.view_of())})")
-                } else {
-                    std.sys.Stdio.eprintln("coagula: extract path '$path' not found")
-                }
-                return 1u8
-            }
-            coagula.core.ExtractError.BadJson { message } => {
-                std.sys.Stdio.eprintln("coagula: extract failed (invalid JSON): $message")
-                return 1u8
-            }
-            coagula.core.ExtractError.InvalidPath { path } => {
-                std.sys.Stdio.eprintln("coagula: invalid extract path '$path'")
-                return 2u8
-            }
-        }
-        print_line(coagula.core.redact_secrets(extracted, secrets))
-        return 0u8
+/// Prints `resp` as `o` asks. Redaction has already happened in the engine.
+priv fn render_response_output(resp: coagula.core.ResponseData, o: OutputFlags) -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let err_color = o.color && default_color(2)
+    let red = if err_color { "\x1b[1;38;2;225;29;72m" } else { "" }
+    let ok = if err_color { "\x1b[1;38;2;34;197;94m" } else { "" }
+    let dim = if err_color { "\x1b[38;2;142;142;158m" } else { "" }
+    let reset = if err_color { "\x1b[0m" } else { "" }
+    let done = if o.fail_on_error && resp.status >= 400u16 { EXIT_HTTP_ERROR } else { 0u8 }
+    let machine = o.json || o.shape || o.extract.len() > 0u64
+    if machine && resp.status >= 400u16 {
+        std.sys.Stdio.eprintln("HTTP ${resp.status} ${resp.status_text}")
     }
 
-    if as_shape {
+    if o.extract.len() > 0u64 {
+        let extracted = try { coagula.core.extract_json_path(resp.body.view_of(), o.extract)? } catch {
+            e => return complain(e.describe())
+        }
+        print_capped(extracted, o.max_bytes)
+        return done
+    }
+
+    if o.shape {
         let shape = try {
-            coagula.core.extract_json_shape(resp.body.view_of())?
+            coagula.core.extract_json_shape(resp.body.view_of(), coagula.core.ShapeOptions { max_output_bytes: o.max_bytes })?
         } catch {
-            e => {
-                std.sys.Stdio.eprintln("coagula: shape failed (non-JSON?): ${e.format()}")
-                return 1u8
-            }
+            e => return complain("the response is not JSON: ${e.format()}")
         }
-        print_line(coagula.core.redact_secrets(shape, secrets))
-        return 0u8
+        print_line(shape)
+        return done
     }
 
-    if as_json {
-        let safe_body = coagula.core.redact_secrets(resp.body_text(), secrets)
-        let safe_headers: Vec<coagula.core.Header> = []
-        for h in resp.headers {
-            safe_headers.push(coagula.core.Header {
-                name: h.name.clone(),
-                value: coagula.core.redact_secrets(h.value, secrets),
-            })
-        }
-        let env_out = CliJsonResponse {
+    if o.json {
+        print_line(std.json.encode(CliJsonResponse {
             status: resp.status,
             status_text: resp.status_text.clone(),
-            url: coagula.core.redact_secrets(resp.url, secrets),
+            url: resp.url.clone(),
             duration_ns: resp.timing.total_ns,
             duration_human: coagula.core.format_duration_ns(resp.timing.total_ns),
             size_bytes: resp.size_bytes,
             size_human: coagula.core.format_bytes(resp.size_bytes),
             is_binary: resp.is_binary,
-            headers: safe_headers,
-            body: safe_body,
-        }
-        print_line(std.json.encode(env_out))
-        return 0u8
+            headers: resp.headers.clone(),
+            body: resp.body_text(),
+        }))
+        return done
     }
 
     let st_col = if resp.status >= 200u16 && resp.status < 300u16 { ok } else { red }
@@ -201,19 +318,20 @@ priv fn render_response_output(
     if resp.status == 200u16 && coagula.core.detect_graphql_errors(resp.body.view_of()) is .Some(_) {
         std.sys.Stdio.eprintln("${red}graphql errors present in response payload${reset}")
     }
-
-    if show_headers {
+    if o.headers {
         for h in resp.headers {
-            let v = coagula.core.redact_secrets(h.value, secrets)
-            std.sys.Stdio.eprintln("${dim}${h.name}:${reset} $v")
+            std.sys.Stdio.eprintln("${dim}${h.name}:${reset} ${h.value}")
         }
         std.sys.Stdio.eprintln("")
     }
-
-    let raw = coagula.core.redact_secrets(resp.body_text(), secrets)
+    if resp.is_binary {
+        std.sys.Stdio.eprintln("coagula: binary body not shown")
+        return done
+    }
+    let raw = resp.body_text()
     let pretty = try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw }
-    print_line(pretty)
-    0u8
+    print_capped(pretty, o.max_bytes)
+    done
 }
 
 priv fn save_to_history(
@@ -232,369 +350,176 @@ priv fn save_to_history(
     }
 }
 
-priv fn load_arg_or_file(raw: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
-    if raw.starts_with("@") && raw.len() > 1u64 {
-        let b: [u8] = raw
-        let path = std.text.from_utf8_slice(b[1..b.len()]) ?? ""
-        return try { std.sys.Fs.read_text(path)? } catch {
-            std.sys.IoError { kind, .. } => {
-                std.sys.Stdio.eprintln("coagula: cannot read '@$path': $kind")
-                ""
-            }
-            std.Malformed { .. } => {
-                std.sys.Stdio.eprintln("coagula: '@$path' is not valid UTF-8")
-                ""
-            }
-        }
-    }
-    raw.clone()
-}
-
-priv fn cmd_http_verb(
-    method: coagula.core.HttpMethod,
-    args: [str],
+/// Sends `req` once and prints the answer.
+priv fn send_and_print(
+    req: coagula.core.RequestSpec,
+    o: OutputFlags,
 ) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    if args.len() < 2u64 {
-        std.sys.Stdio.eprintln("usage: coagula ${method.as_str()} <URL> [-H 'K: V'] [-d body] [--json|--shape|--extract path]")
-        return 2u8
-    }
-
-    let req = coagula.core.RequestSpec.new(method, args[1])
-    let as_json = false
-    let as_shape = false
-    let show_headers = false
-    let save_hist = false
-    let use_color = default_color()
-    let extract_path = ""
-    let db_path = "coagula-history.db"
-
-    let i: u64 = 2u64
-    while i < args.len() {
-        let a = args[i]
-        if a == "-H" || a == "--header" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '$a' requires a value")
-                return 2u8
-            }
-            i += 1u64
-            if split_header(args[i]) is .Some(h) {
-                req.headers.push(h)
-            } else {
-                std.sys.Stdio.eprintln("coagula: invalid header '${args[i]}' (expected 'Name: Value')")
-                return 2u8
-            }
-        } else if a == "-d" || a == "--data" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '$a' requires a value")
-                return 2u8
-            }
-            i += 1u64
-            req.body = load_arg_or_file(args[i])
-        } else if a == "--json-body" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '--json-body' requires a value")
-                return 2u8
-            }
-            i += 1u64
-            req.body = load_arg_or_file(args[i])
-            if req.header_value("content-type") is .None {
-                req.add_header("Content-Type", "application/json")
-            }
-        } else if a == "--timeout" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '--timeout' requires milliseconds")
-                return 2u8
-            }
-            i += 1u64
-            req.timeout_ms = std.num.parse_u64(args[i]) ?? {
-                std.sys.Stdio.eprintln("coagula: invalid --timeout value '${args[i]}'")
-                return 2u8
-            }
-        } else if a == "--extract" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '--extract' requires a path")
-                return 2u8
-            }
-            i += 1u64
-            extract_path = args[i].clone()
-        } else if a == "--db" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '--db' requires a path")
-                return 2u8
-            }
-            i += 1u64
-            db_path = args[i].clone()
-        } else if a == "--json" {
-            as_json = true
-        } else if a == "--shape" {
-            as_shape = true
-        } else if a == "--headers" || a == "-i" {
-            show_headers = true
-        } else if a == "--no-redirects" {
-            req.follow_redirects = false
-        } else if a == "--save-history" {
-            save_hist = true
-        } else if a == "--no-color" {
-            use_color = false
-        } else {
-            std.sys.Stdio.eprintln("coagula: unknown flag or argument '$a' (run `coagula --help`)")
-            return 2u8
-        }
-        i += 1u64
-    }
-
     let resp = try { coagula.engine.execute_request(req)? } catch {
-        e => {
-            std.sys.Stdio.eprintln("coagula: request failed: $e")
-            return 1u8
-        }
+        e => return complain(e.describe())
     }
-
-    let implicit_secrets = coagula.core.extract_request_secrets(req)
-    if save_hist {
-        save_to_history(db_path, req, resp, implicit_secrets.view_of())
+    // Show the response first: closing the history database waits for the disk.
+    let rc = render_response_output(resp, o)
+    if o.save {
+        save_to_history(o.db, req, resp, coagula.core.extract_request_secrets(req).view_of())
     }
-    render_response_output(resp, as_json, as_shape, extract_path, show_headers, use_color, implicit_secrets.view_of())
+    rc
 }
 
-priv fn cmd_graphql(args: [str]) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    if args.len() < 3u64 {
-        std.sys.Stdio.eprintln("usage: coagula graphql <URL> <QUERY|@file.graphql> [--vars '{...}'] [--op NAME] [-H 'K: V'] [--json|--shape|--extract PATH]")
-        return 2u8
+priv fn cmd_http(
+    method: Option<coagula.core.HttpMethod>,
+    mut args: Args,
+) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Usage } {
+    let req = coagula.core.RequestSpec.new(method ?? .Get, "")
+    let o = OutputFlags { color: default_color(1) }
+    let picked = method is .Some(_)
+    while args.next() is .Some(a) {
+        if o.take(a, mut args)? {
+            continue
+        }
+        if take_request_flag(mut req, a, mut args)? {
+            picked = picked || a == "-X" || a == "--method" || a == "--request"
+            continue
+        }
+        if a.starts_with("-") || req.url.len() > 0u64 {
+            fail unknown_flag(a)
+        }
+        req.url = a
     }
-    let url = args[1]
-    let query = load_arg_or_file(args[2])
+    if req.url.len() == 0u64 {
+        fail Usage { message: "usage: coagula [METHOD] <URL> [-H 'K: V'] [-d body] [--json|--shape|--extract path]" }
+    }
+    // As in curl: a body without a method means POST.
+    if !picked && req.body.len() > 0u64 {
+        req.method = .Post
+    }
+    send_and_print(req, o)
+}
+
+priv fn cmd_graphql(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Usage } {
+    let usage = "usage: coagula graphql <URL> <QUERY|@file.graphql> [--vars '{...}'] [--op NAME] [-H 'K: V'] [--json|--shape|--extract PATH]"
+    let url = args.next() ?? fail Usage { message: usage.clone() }
+    if url.starts_with("-") {
+        fail unknown_flag(url)
+    }
+    let query = load_arg_or_file(args.next() ?? fail Usage { message: usage.clone() })?
     let vars = ""
     let op_name = ""
-    let extra_headers: Vec<coagula.core.Header> = []
-    let as_json = false
-    let as_shape = false
-    let show_headers = false
-    let follow_redirects = true
-    let save_hist = false
-    let use_color = default_color()
-    let extract_path = ""
-    let db_path = "coagula-history.db"
-
-    let i: u64 = 3u64
-    while i < args.len() {
-        let a = args[i]
-        if a == "--vars" || a == "--variables" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '$a' requires JSON variables")
-                return 2u8
+    let extra = coagula.core.RequestSpec {}
+    let o = OutputFlags { color: default_color(1) }
+    while args.next() is .Some(a) {
+        match a {
+            "--vars" | "--variables" => vars = load_arg_or_file(args.value(a)?)?
+            "--op" | "--operation" => op_name = args.value(a)?
+            "-H" | "--header" | "--timeout" | "--no-redirects" => {
+                let _ = take_request_flag(mut extra, a, mut args)?
             }
-            i += 1u64
-            vars = load_arg_or_file(args[i])
-        } else if a == "--op" || a == "--operation" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '$a' requires an operation name")
-                return 2u8
+            _ => {
+                if !o.take(a, mut args)? {
+                    fail unknown_flag(a)
+                }
             }
-            i += 1u64
-            op_name = args[i].clone()
-        } else if a == "-H" || a == "--header" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '$a' requires a header")
-                return 2u8
-            }
-            i += 1u64
-            if split_header(args[i]) is .Some(h) {
-                extra_headers.push(h)
-            } else {
-                std.sys.Stdio.eprintln("coagula: invalid header '${args[i]}'")
-                return 2u8
-            }
-        } else if a == "--extract" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '--extract' requires a path")
-                return 2u8
-            }
-            i += 1u64
-            extract_path = args[i].clone()
-        } else if a == "--db" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '--db' requires a path")
-                return 2u8
-            }
-            i += 1u64
-            db_path = args[i].clone()
-        } else if a == "--json" {
-            as_json = true
-        } else if a == "--shape" {
-            as_shape = true
-        } else if a == "--headers" || a == "-i" {
-            show_headers = true
-        } else if a == "--no-redirects" {
-            follow_redirects = false
-        } else if a == "--save-history" {
-            save_hist = true
-        } else if a == "--no-color" {
-            use_color = false
-        } else {
-            std.sys.Stdio.eprintln("coagula: unknown flag '$a'")
-            return 2u8
         }
-        i += 1u64
     }
-
     let req = try {
         coagula.core.build_graphql_request(coagula.core.GraphQlSpec {
-            url: url.clone(),
+            url,
             query,
             variables_json: vars,
             operation_name: op_name,
         })?
     } catch {
-        e => {
-            std.sys.Stdio.eprintln("coagula: invalid graphql request: $e")
-            return 2u8
-        }
+        e => fail Usage { message: "invalid GraphQL request: $e" }
     }
-    req.follow_redirects = follow_redirects
-    for h in extra_headers {
+    req.follow_redirects = extra.follow_redirects
+    req.timeout_ms = extra.timeout_ms
+    for h in extra.headers {
         req.add_header(h.name, h.value)
     }
-
-    let resp = try { coagula.engine.execute_request(req)? } catch {
-        e => {
-            std.sys.Stdio.eprintln("coagula: graphql request failed: $e")
-            return 1u8
-        }
-    }
-
-    let implicit_secrets = coagula.core.extract_request_secrets(req)
-    if save_hist {
-        save_to_history(db_path, req, resp, implicit_secrets.view_of())
-    }
-    render_response_output(resp, as_json, as_shape, extract_path, show_headers, use_color, implicit_secrets.view_of())
+    send_and_print(req, o)
 }
 
-priv fn cmd_run(args: [str]) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    if args.len() < 3u64 {
-        std.sys.Stdio.eprintln("usage: coagula run <file.coag.toml> <request_name> [--env NAME] [--json|--shape|--extract PATH]")
-        return 2u8
-    }
-    let file = args[1]
-    let req_name = args[2]
-    let env_name = ""
-    let as_json = false
-    let as_shape = false
-    let show_headers = false
-    let follow_redirects = true
-    let save_hist = false
-    let use_color = default_color()
-    let extract_path = ""
-    let db_path = "coagula-history.db"
-
-    let i: u64 = 3u64
-    while i < args.len() {
-        let a = args[i]
-        if a == "--env" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '--env' requires an environment name")
-                return 2u8
-            }
-            i += 1u64
-            env_name = args[i].clone()
-        } else if a == "--extract" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '--extract' requires a path")
-                return 2u8
-            }
-            i += 1u64
-            extract_path = args[i].clone()
-        } else if a == "--db" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '--db' requires a path")
-                return 2u8
-            }
-            i += 1u64
-            db_path = args[i].clone()
-        } else if a == "--json" {
-            as_json = true
-        } else if a == "--shape" {
-            as_shape = true
-        } else if a == "--headers" || a == "-i" {
-            show_headers = true
-        } else if a == "--no-redirects" {
-            follow_redirects = false
-        } else if a == "--save-history" {
-            save_hist = true
-        } else if a == "--no-color" {
-            use_color = false
-        } else {
-            std.sys.Stdio.eprintln("coagula: unknown flag '$a'")
-            return 2u8
-        }
-        i += 1u64
-    }
-
+priv fn read_collection(file: str) -> Result<coagula.core.Collection, str> needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(file)? } catch {
-        std.sys.IoError { kind, .. } => {
-            std.sys.Stdio.eprintln("coagula: cannot read '$file': $kind")
-            return 1u8
-        }
-        std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("coagula: '$file' is not valid UTF-8")
-            return 1u8
-        }
+        std.sys.IoError { kind, .. } => return .Err("cannot read '$file': $kind")
+        std.Malformed { .. } => return .Err("'$file' is not valid UTF-8")
     }
-    let col = try { coagula.core.parse_collection_toml(text)? } catch {
-        e => {
-            std.sys.Stdio.eprintln("coagula: invalid TOML in '$file': $e")
-            return 1u8
-        }
+    try { .Ok(coagula.core.parse_collection_toml(text)?) } catch {
+        coagula.core.CollectionError.TomlParse { message } | coagula.core.CollectionError.InvalidFormat { message } => .Err("'$file' is not a valid collection: $message")
     }
-    let req_opt = col.find_request(req_name)
-    if req_opt is .Some(req) {
-        req.follow_redirects = follow_redirects
-        let env = if env_name.len() > 0u64 {
-            if col.find_env(env_name) is .Some(found_env) {
-                found_env
-            } else {
-                let avail = join_names(col.env_names().view_of())
-                std.sys.Stdio.eprintln("coagula: environment '$env_name' not found in '$file' (available: $avail)")
-                return 2u8
-            }
-        } else if col.envs.len() > 0u64 {
-            col.envs[0].clone()
-        } else {
-            coagula.core.Environment.new("default")
-        }
-        let unset_os = coagula.core.hydrate_os_env(mut env)
-        if unset_os.len() > 0u64 {
-            std.sys.Stdio.eprintln("coagula: warning: unset OS env vars: ${join_names(unset_os.view_of())}")
-        }
-        let outcome = try { coagula.engine.execute_with_env(req, env)? } catch {
-            e => {
-                std.sys.Stdio.eprintln("coagula: request failed: $e")
-                return 1u8
-            }
-        }
-        if outcome.missing_vars.len() > 0u64 {
-            std.sys.Stdio.eprintln("coagula: warning: unresolved template vars: ${join_names(outcome.missing_vars.view_of())}")
-        }
-        if save_hist {
-            save_to_history(db_path, outcome.scrubbed_request, outcome.response, outcome.secrets_used.view_of())
-        }
-        return render_response_output(
-            outcome.response,
-            as_json,
-            as_shape,
-            extract_path,
-            show_headers,
-            use_color,
-            outcome.secrets_used.view_of(),
-        )
-    }
-
-    let avail_reqs = join_names(col.request_names().view_of())
-    std.sys.Stdio.eprintln("coagula: request '$req_name' not found in '$file' (available: $avail_reqs)")
-    1u8
 }
 
-priv fn cmd_bench(args: [str]) -> u8 needs {
+/// The named environment, or the first one, with OS variables read in.
+priv fn ready_env(
+    col: coagula.core.Collection,
+    name: str,
+) -> coagula.core.Environment needs { std.sys.Env, std.sys.Stdio } fails { Usage } {
+    let env = if name.len() > 0u64 {
+        col.find_env(name) ?? fail Usage { message: "no environment named '$name' (available: ${coagula.core.join_comma(col.env_names().view_of())})" }
+    } else if col.envs.len() > 0u64 {
+        col.envs[0].clone()
+    } else {
+        coagula.core.Environment.new("default")
+    }
+    let unset = coagula.core.hydrate_os_env(mut env)
+    if unset.len() > 0u64 {
+        std.sys.Stdio.eprintln("coagula: warning: environment variables not set: ${coagula.core.join_comma(unset.view_of())}")
+    }
+    env
+}
+
+priv fn cmd_run(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Usage } {
+    let usage = "usage: coagula run <file.coag.toml> <request_name> [--env NAME] [--var K=V] [--json|--shape|--extract PATH]"
+    let file = args.next() ?? fail Usage { message: usage.clone() }
+    if file.starts_with("-") {
+        fail unknown_flag(file)
+    }
+    let req_name = args.next() ?? fail Usage { message: usage.clone() }
+    let env_name = ""
+    let no_redirects = false
+    let vars: Vec<str> = []
+    let o = OutputFlags { color: default_color(1) }
+    while args.next() is .Some(a) {
+        match a {
+            "--env" => env_name = args.value(a)?
+            "--var" => vars.push(args.value(a)?)
+            "--no-redirects" => no_redirects = true
+            _ => {
+                if !o.take(a, mut args)? {
+                    fail unknown_flag(a)
+                }
+            }
+        }
+    }
+    let col = match read_collection(file) {
+        .Ok(c) => c
+        .Err(msg) => return complain(msg)
+    }
+    let req = col.runnable_request(req_name) ?? return complain("no request named '$req_name' in '$file' (available: ${coagula.core.join_comma(col.request_names().view_of())})")
+    if no_redirects {
+        req.follow_redirects = false
+    }
+    let env = ready_env(col, env_name)?
+    for kv in vars {
+        let pair = try { std.text.split_once(kv, "=")? } catch {
+            std.NotFound { .. } => fail Usage { message: "'--var' needs KEY=VALUE, got '$kv'" }
+        }
+        env.set(pair.before, pair.after, false)
+    }
+    let outcome = try { coagula.engine.execute_with_env(req, env)? } catch {
+        e => return complain(e.describe())
+    }
+    if outcome.missing_vars.len() > 0u64 {
+        std.sys.Stdio.eprintln("coagula: warning: placeholders without a value: ${coagula.core.join_comma(outcome.missing_vars.view_of())}")
+    }
+    let rc = render_response_output(outcome.response, o)
+    if o.save {
+        save_to_history(o.db, outcome.scrubbed_request, outcome.response, outcome.secrets_used.view_of())
+    }
+    rc
+}
+
+priv fn cmd_bench(mut args: Args) -> u8 needs {
     std.sys.Net,
     std.sys.Clock,
     std.sys.Poll,
@@ -604,162 +529,80 @@ priv fn cmd_bench(args: [str]) -> u8 needs {
     std.tasks.Tasks,
     std.sys.Stdio,
     std.sys.Env,
-} {
-    if args.len() < 2u64 {
-        std.sys.Stdio.eprintln("usage: coagula bench <URL> [-n 1000] [-c 32] [-X METHOD] [-H 'K: V'] [-d body] [--json]")
-        return 2u8
-    }
-    let req = coagula.core.RequestSpec.new(.Get, args[1])
+    std.sys.Fs,
+} fails { Usage } {
+    let req = coagula.core.RequestSpec.new(.Get, "")
     let n: u64 = 100u64
     let conc: u64 = 16u64
     let as_json = false
-    let use_color = default_color()
-
-    let i: u64 = 2u64
-    while i < args.len() {
-        let a = args[i]
-        if a == "-n" || a == "--requests" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '$a' requires a number")
-                return 2u8
+    let use_color = default_color(1)
+    while args.next() is .Some(a) {
+        match a {
+            "-n" | "--requests" => n = args.number(a)?
+            "-c" | "--concurrency" => conc = args.number(a)?
+            "--json" => as_json = true
+            "--no-color" => use_color = false
+            _ => {
+                if take_request_flag(mut req, a, mut args)? {
+                    continue
+                }
+                if a.starts_with("-") || req.url.len() > 0u64 {
+                    fail unknown_flag(a)
+                }
+                req.url = a
             }
-            i += 1u64
-            n = std.num.parse_u64(args[i]) ?? {
-                std.sys.Stdio.eprintln("coagula: invalid request count '${args[i]}'")
-                return 2u8
-            }
-        } else if a == "-c" || a == "--concurrency" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '$a' requires a number")
-                return 2u8
-            }
-            i += 1u64
-            conc = std.num.parse_u64(args[i]) ?? {
-                std.sys.Stdio.eprintln("coagula: invalid concurrency '${args[i]}'")
-                return 2u8
-            }
-        } else if a == "-X" || a == "--method" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '$a' requires a method")
-                return 2u8
-            }
-            i += 1u64
-            if coagula.core.HttpMethod.from_str(args[i]) is .Some(m) {
-                req.method = m
-            } else {
-                std.sys.Stdio.eprintln("coagula: invalid HTTP method '${args[i]}'")
-                return 2u8
-            }
-        } else if a == "-H" || a == "--header" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '$a' requires a header")
-                return 2u8
-            }
-            i += 1u64
-            if split_header(args[i]) is .Some(h) {
-                req.headers.push(h)
-            } else {
-                std.sys.Stdio.eprintln("coagula: invalid header '${args[i]}'")
-                return 2u8
-            }
-        } else if a == "-d" || a == "--data" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula: flag '$a' requires a body")
-                return 2u8
-            }
-            i += 1u64
-            req.body = args[i].clone()
-        } else if a == "--json" {
-            as_json = true
-        } else if a == "--no-color" {
-            use_color = false
-        } else {
-            std.sys.Stdio.eprintln("coagula: unknown flag '$a'")
-            return 2u8
         }
-        i += 1u64
     }
-
+    if req.url.len() == 0u64 {
+        fail Usage { message: "usage: coagula bench <URL> [-n 100] [-c 16] [-X METHOD] [-H 'K: V'] [-d body] [--json]" }
+    }
     let report = coagula.engine.run_bench_sharded(req, n, conc)
     if as_json {
         print_line(std.json.encode(report))
     } else {
         write_out(coagula.core.render_bench_report(report, use_color))
+        if report.first_error.len() > 0u64 {
+            std.sys.Stdio.eprintln("coagula: first error: ${report.first_error}")
+        }
     }
-    0u8
+    if report.succeeded == 0u64 { EXIT_FAILED } else { 0u8 }
 }
 
-priv fn cmd_diff(args: [str]) -> u8 needs { http.Client, std.tasks.Tasks, std.sys.Stdio, std.sys.Env } {
-    if args.len() < 3u64 {
-        std.sys.Stdio.eprintln("usage: coagula diff <LEFT_URL> <RIGHT_URL> [--left-label A] [--right-label B] [-X METHOD] [-H 'K: V'] [--ignore FIELD] [--json]")
-        return 2u8
-    }
-    let left_url = args[1]
-    let right_url = args[2]
+priv fn cmd_diff(mut args: Args) -> u8 needs { http.Client, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { Usage } {
+    let urls: Vec<str> = []
     let left_label = "left"
     let right_label = "right"
-    let method = coagula.core.HttpMethod.Get
-    let body = ""
-    let headers: Vec<coagula.core.Header> = []
+    let both = coagula.core.RequestSpec {}
     let ignore_fields: Vec<str> = []
     let max_bytes: u64 = 0u64
     let as_json = false
-    let use_color = default_color()
-
-    let i: u64 = 3u64
-    while i < args.len() {
-        let a = args[i]
-        if a == "--left-label" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '--left-label' requires a value"); return 2u8 }
-            i += 1u64
-            left_label = args[i].clone()
-        } else if a == "--right-label" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '--right-label' requires a value"); return 2u8 }
-            i += 1u64
-            right_label = args[i].clone()
-        } else if a == "-X" || a == "--method" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '$a' requires a method"); return 2u8 }
-            i += 1u64
-            if coagula.core.HttpMethod.from_str(args[i]) is .Some(m) {
-                method = m
-            } else {
-                std.sys.Stdio.eprintln("coagula: invalid HTTP method '${args[i]}'")
-                return 2u8
+    let use_color = default_color(1)
+    while args.next() is .Some(a) {
+        match a {
+            "--left-label" => left_label = args.value(a)?
+            "--right-label" => right_label = args.value(a)?
+            "--ignore" => ignore_fields.push(args.value(a)?)
+            "--max-bytes" => max_bytes = args.number(a)?
+            "--json" => as_json = true
+            "--no-color" => use_color = false
+            _ => {
+                if take_request_flag(mut both, a, mut args)? {
+                    continue
+                }
+                if a.starts_with("-") || urls.len() == 2u64 {
+                    fail unknown_flag(a)
+                }
+                urls.push(a)
             }
-        } else if a == "-H" || a == "--header" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '$a' requires a header"); return 2u8 }
-            i += 1u64
-            if split_header(args[i]) is .Some(h) {
-                headers.push(h)
-            } else {
-                std.sys.Stdio.eprintln("coagula: invalid header '${args[i]}'")
-                return 2u8
-            }
-        } else if a == "--ignore" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '--ignore' requires a field name/path"); return 2u8 }
-            i += 1u64
-            ignore_fields.push(args[i].clone())
-        } else if a == "--max-bytes" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '--max-bytes' requires a number"); return 2u8 }
-            i += 1u64
-            max_bytes = std.num.parse_u64(args[i]) ?? 0u64
-        } else if a == "-d" || a == "--data" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '$a' requires a body"); return 2u8 }
-            i += 1u64
-            body = args[i].clone()
-        } else if a == "--json" {
-            as_json = true
-        } else if a == "--no-color" {
-            use_color = false
-        } else {
-            std.sys.Stdio.eprintln("coagula: unknown flag '$a'")
-            return 2u8
         }
-        i += 1u64
     }
-
-    let lreq = coagula.core.RequestSpec { method, url: left_url.clone(), headers: headers.clone(), body: body.clone() }
-    let rreq = coagula.core.RequestSpec { method, url: right_url.clone(), headers, body }
+    if urls.len() < 2u64 {
+        fail Usage { message: "usage: coagula diff <LEFT_URL> <RIGHT_URL> [--left-label A] [--right-label B] [-X METHOD] [-H 'K: V'] [--ignore FIELD] [--json]" }
+    }
+    let lreq = both.clone()
+    lreq.url = urls[0].clone()
+    let rreq = both
+    rreq.url = urls[1].clone()
     let d = try {
         coagula.engine.diff_parallel_with_options(
             left_label,
@@ -770,10 +613,7 @@ priv fn cmd_diff(args: [str]) -> u8 needs { http.Client, std.tasks.Tasks, std.sy
             max_bytes,
         )?
     } catch {
-        e => {
-            std.sys.Stdio.eprintln("coagula: diff failed: $e")
-            return 1u8
-        }
+        e => return complain(e.describe())
     }
     if as_json {
         print_line(std.json.encode(d))
@@ -818,14 +658,14 @@ priv fn cmd_import(args: [str]) -> u8 needs { std.sys.Stdio } {
             as_toml = true
         } else if args[i] == "--json" {
             as_toml = false
-        } else {
+        } else if args[i] != "--no-color" {
             std.sys.Stdio.eprintln("coagula: unknown flag '${args[i]}'")
             return 2u8
         }
     }
     let req = try { coagula.core.parse_curl(cmd)? } catch {
         e => {
-            std.sys.Stdio.eprintln("coagula: curl parse error: $e")
+            std.sys.Stdio.eprintln("coagula: ${e.describe()}")
             return 1u8
         }
     }
@@ -843,7 +683,7 @@ priv fn cmd_import(args: [str]) -> u8 needs { std.sys.Stdio } {
     0u8
 }
 
-priv fn cmd_shape(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn cmd_shape(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     if args.len() < 2u64 {
         std.sys.Stdio.eprintln("usage: coagula shape <file.json | -> [--depth N] [--max-bytes N]")
         return 2u8
@@ -861,7 +701,7 @@ priv fn cmd_shape(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
             if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '--max-bytes' requires a number"); return 2u8 }
             i += 1u64
             max_bytes = std.num.parse_u64(args[i]) ?? 0u64
-        } else {
+        } else if args[i] != "--no-color" {
             std.sys.Stdio.eprintln("coagula: unknown flag '${args[i]}'")
             return 2u8
         }
@@ -887,7 +727,7 @@ priv fn cmd_shape(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 
     let t0 = std.perf.now_ns()
     let opts = coagula.core.ShapeOptions { max_depth, max_output_bytes: max_bytes }
-    let shape = try { coagula.core.extract_json_shape(raw_bytes.view_of(), opts)? } catch {
+    let shape = try { coagula.engine.extract_json_shape_parallel(raw_bytes.view_of(), opts)? } catch {
         e => {
             std.sys.Stdio.eprintln("coagula: invalid JSON: ${e.format()}")
             return 1u8
@@ -922,7 +762,7 @@ priv fn cmd_history(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             limit = std.num.parse_i64(args[i]) ?? 20i64
         } else if a == "--json" {
             as_json = true
-        } else {
+        } else if a != "--no-color" {
             std.sys.Stdio.eprintln("coagula: unknown flag '$a'")
             return 2u8
         }
@@ -957,56 +797,32 @@ priv fn cmd_history(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     0u8
 }
 
-priv fn cmd_race(args: [str]) -> u8 needs { http.Client, std.tasks.Tasks, std.sys.Stdio, std.sys.Env } {
-    if args.len() < 2u64 {
-        std.sys.Stdio.eprintln("usage: coagula race <URL> [-n 16] [-X POST] [-H 'K: V'] [-d body] [--ignore FIELD] [--json]")
-        return 2u8
-    }
-    let req = coagula.core.RequestSpec.new(.Post, args[1])
+priv fn cmd_race(mut args: Args) -> u8 needs { http.Client, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { Usage } {
+    let req = coagula.core.RequestSpec.new(.Post, "")
     let burst: u64 = 16u64
     let ignore_fields: Vec<str> = []
     let as_json = false
-    let use_color = default_color()
-
-    let i: u64 = 2u64
-    while i < args.len() {
-        let a = args[i]
-        if a == "-n" || a == "--burst" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula race: '$a' requires a number"); return 2u8 }
-            i += 1u64
-            burst = std.num.parse_u64(args[i]) ?? 16u64
-        } else if a == "-X" || a == "--method" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula race: '$a' requires a method"); return 2u8 }
-            i += 1u64
-            if coagula.core.HttpMethod.from_str(args[i]) is .Some(m) {
-                req.method = m
-            } else {
-                std.sys.Stdio.eprintln("coagula race: invalid method '${args[i]}'")
-                return 2u8
+    let use_color = default_color(1)
+    while args.next() is .Some(a) {
+        match a {
+            "-n" | "--burst" => burst = args.number(a)?
+            "--ignore" => ignore_fields.push(args.value(a)?)
+            "--json" => as_json = true
+            "--no-color" => use_color = false
+            _ => {
+                if take_request_flag(mut req, a, mut args)? {
+                    continue
+                }
+                if a.starts_with("-") || req.url.len() > 0u64 {
+                    fail unknown_flag(a)
+                }
+                req.url = a
             }
-        } else if a == "-H" || a == "--header" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula race: '$a' requires a header"); return 2u8 }
-            i += 1u64
-            if split_header(args[i]) is .Some(h) { req.headers.push(h) } else { std.sys.Stdio.eprintln("coagula race: invalid header"); return 2u8 }
-        } else if a == "-d" || a == "--data" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula race: '$a' requires a body"); return 2u8 }
-            i += 1u64
-            req.body = args[i].clone()
-        } else if a == "--ignore" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula race: '--ignore' requires a field"); return 2u8 }
-            i += 1u64
-            ignore_fields.push(args[i].clone())
-        } else if a == "--json" {
-            as_json = true
-        } else if a == "--no-color" {
-            use_color = false
-        } else {
-            std.sys.Stdio.eprintln("coagula race: unknown flag '$a'")
-            return 2u8
         }
-        i += 1u64
     }
-
+    if req.url.len() == 0u64 {
+        fail Usage { message: "usage: coagula race <URL> [-n 16] [-X POST] [-H 'K: V'] [-d body] [--ignore FIELD] [--json]" }
+    }
     let report = coagula.engine.run_race(req, burst, ignore_fields.view_of())
     if as_json {
         print_line(std.json.encode(report))
@@ -1025,71 +841,36 @@ priv fn cmd_race(args: [str]) -> u8 needs { http.Client, std.tasks.Tasks, std.sy
             print_line("  [${c.status}] x${c.count}  (${coagula.core.format_duration_ns(c.min_latency_ns)}..${coagula.core.format_duration_ns(c.max_latency_ns)})  ${c.sample_body}")
         }
     }
-    0u8
+    if report.first_error.len() > 0u64 {
+        std.sys.Stdio.eprintln("coagula: first error: ${report.first_error}")
+    }
+    if report.transport_errors == report.burst_size { EXIT_FAILED } else { 0u8 }
 }
 
-priv fn cmd_workflow(args: [str]) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
-    if args.len() < 3u64 {
-        std.sys.Stdio.eprintln("usage: coagula workflow <file.coag.toml> <workflow_name> [--env NAME] [--json]")
-        return 2u8
+priv fn cmd_workflow(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Usage } {
+    let usage = "usage: coagula workflow <file.coag.toml> <workflow_name> [--env NAME] [--json]"
+    let file = args.next() ?? fail Usage { message: usage.clone() }
+    if file.starts_with("-") {
+        fail unknown_flag(file)
     }
-    let file = args[1]
-    let wf_name = args[2]
+    let wf_name = args.next() ?? fail Usage { message: usage.clone() }
     let env_name = ""
     let as_json = false
-    let i: u64 = 3u64
-    while i < args.len() {
-        let a = args[i]
-        if a == "--env" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula workflow: '--env' requires a name"); return 2u8 }
-            i += 1u64
-            env_name = args[i].clone()
-        } else if a == "--json" {
-            as_json = true
-        } else {
-            std.sys.Stdio.eprintln("coagula workflow: unknown flag '$a'")
-            return 2u8
-        }
-        i += 1u64
-    }
-    let text = try { std.sys.Fs.read_text(file)? } catch {
-        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("coagula workflow: cannot read '$file': $kind"); return 1u8 }
-        std.Malformed { .. } => { std.sys.Stdio.eprintln("coagula workflow: '$file' is not valid UTF-8"); return 1u8 }
-    }
-    let col = try { coagula.core.parse_collection_toml(text)? } catch {
-        e => { std.sys.Stdio.eprintln("coagula workflow: invalid TOML: $e"); return 1u8 }
-    }
-    let wfs = try { coagula.core.parse_workflows_toml(text)? } catch {
-        e => { std.sys.Stdio.eprintln("coagula workflow: invalid workflow: $e"); return 1u8 }
-    }
-    let chosen_opt: Option<coagula.core.WorkflowSpec> = .None
-    for w in wfs {
-        if w.name == wf_name {
-            chosen_opt = .Some(w.clone())
-            break
+    while args.next() is .Some(a) {
+        match a {
+            "--env" => env_name = args.value(a)?
+            "--json" => as_json = true
+            "--no-color" => ()
+            _ => fail unknown_flag(a)
         }
     }
-    if chosen_opt is .None {
-        std.sys.Stdio.eprintln("coagula workflow: '$wf_name' not found in '$file'")
-        return 1u8
+    let col = match read_collection(file) {
+        .Ok(c) => c
+        .Err(msg) => return complain(msg)
     }
-    let env = if env_name.len() > 0u64 {
-        if col.find_env(env_name) is .Some(fe) { fe } else {
-            std.sys.Stdio.eprintln("coagula workflow: env '$env_name' not found (available: ${join_names(col.env_names().view_of())})")
-            return 2u8
-        }
-    } else if col.envs.len() > 0u64 {
-        col.envs[0].clone()
-    } else {
-        coagula.core.Environment.new("default")
-    }
-    let _ = coagula.core.hydrate_os_env(mut env)
-    let report = coagula.engine.run_workflow(
-        chosen_opt ?? coagula.core.WorkflowSpec { name: wf_name.clone() },
-        .Some(col),
-        env,
-        coagula.core.EgressPolicy.local_dev(),
-    )
+    let wf = col.find_workflow(wf_name) ?? return complain("no workflow named '$wf_name' in '$file' (available: ${coagula.core.join_comma(col.workflow_names().view_of())})")
+    let env = ready_env(col, env_name)?
+    let report = coagula.engine.run_workflow(wf, .Some(col), env, coagula.core.EgressPolicy.local_dev())
     if as_json {
         print_line(std.json.encode(report))
     } else {
@@ -1102,73 +883,93 @@ priv fn cmd_workflow(args: [str]) -> u8 needs { http.Client, std.sys.Stdio, std.
     if report.passed { 0u8 } else { 1u8 }
 }
 
-priv fn cmd_mcp(args: [str]) -> u8 needs { std.sys.Stdio, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, sql.Db } {
-    let policy = coagula.core.EgressPolicy.mcp_default()
-    let db_path = "coagula-history.db"
-    let i: u64 = 1u64
-    while i < args.len() {
-        let a = args[i]
-        if a == "--policy" {
-            if i + 1u64 >= args.len() {
-                std.sys.Stdio.eprintln("coagula mcp: '--policy' requires a file path")
-                return 2u8
-            }
-            i += 1u64
-            let ptxt = try { std.sys.Fs.read_text(args[i])? } catch {
-                std.sys.IoError { kind, .. } => {
-                    std.sys.Stdio.eprintln("coagula mcp: cannot read policy '${args[i]}': $kind")
-                    return 1u8
-                }
-                std.Malformed { .. } => {
-                    std.sys.Stdio.eprintln("coagula mcp: policy '${args[i]}' is not valid UTF-8")
-                    return 1u8
-                }
-            }
-            policy = try { coagula.core.parse_policy_toml(ptxt)? } catch {
-                e => {
-                    std.sys.Stdio.eprintln("coagula mcp: invalid policy TOML: $e")
-                    return 1u8
-                }
-            }
-        } else if a == "--allow-private-ips" {
-            policy.allow_private_ips = true
-        } else if a == "--db" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula mcp: '--db' requires a path"); return 2u8 }
-            i += 1u64
-            db_path = args[i].clone()
-        } else {
-            std.sys.Stdio.eprintln("coagula mcp: unknown flag '$a'")
-            return 2u8
-        }
-        i += 1u64
-    }
-    coagula.mcp.serve_stdio_with_policy(policy, db_path)
+/// What `coagula mcp` was asked to do, read before any network or database is opened.
+priv struct McpOptions {
+    pub policy: coagula.core.EgressPolicy,
+    pub db: str = "coagula-history.db",
 }
 
-priv fn load_or_default_collection(path: Option<str>) -> coagula.core.Collection needs { std.sys.Fs, std.sys.Stdio } {
-    if path is .Some(p) {
-        let txt = try { std.sys.Fs.read_text(p)? } catch {
-            std.sys.IoError { kind, .. } => {
-                std.sys.Stdio.eprintln("coagula: could not read '$p' ($kind), using starter collection")
-                ""
-            }
-            std.Malformed { .. } => {
-                std.sys.Stdio.eprintln("coagula: '$p' is not valid UTF-8, using starter collection")
-                ""
-            }
-        }
-        if txt.len() > 0u64 {
-            let parsed = try { coagula.core.parse_collection_toml(txt)? } catch {
-                coagula.core.CollectionError.TomlParse { message } | coagula.core.CollectionError.InvalidFormat { message } => {
-                    std.sys.Stdio.eprintln("coagula: invalid TOML in '$p': $message")
-                    coagula.core.Collection { name: "coagula" }
+priv fn parse_mcp_options(mut args: Args) -> McpOptions needs { std.sys.Fs, std.sys.FsSys } fails { Usage } {
+    let o = McpOptions { policy: coagula.core.EgressPolicy.mcp_default() }
+    let private_ips = false
+    while args.next() is .Some(a) {
+        match a {
+            "--policy" => {
+                let file = args.value(a)?
+                let text = load_arg_or_file("@$file")?
+                o.policy = try { coagula.core.parse_policy_toml(text)? } catch {
+                    e => fail Usage { message: "policy '$file': ${e.describe()}" }
                 }
             }
-            if parsed.requests.len() > 0u64 {
-                return parsed
-            }
+            "--allow-private-ips" => private_ips = true
+            "--db" => o.db = args.value(a)?
+            _ => fail unknown_flag(a)
         }
     }
+    if private_ips {
+        o.policy.allow_private_ips = true
+    }
+    if o.policy.workspace_roots.len() == 0u64 {
+        // Without a root every path would be readable, so not knowing it is a reason to stop.
+        o.policy.workspace_roots.push(try { std.sys.cwd()? } catch {
+            std.sys.IoError { kind, .. } => fail Usage { message: "cannot tell the working directory ($kind); set workspace_roots in a policy file" }
+        })
+    }
+    o
+}
+
+/// Name lookup that never answers with a cloud metadata address, so a public name pointing at one
+/// is refused as well as the address itself.
+layer NoMetadataLookup(block: bool): http.HostLookup needs { std.sys.Dns } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        let bare = host.replace("[", "").replace("]", "")
+        let found: Vec<str> = if http.parse_ip(bare) is .Some(_) {
+            [bare]
+        } else {
+            try { std.sys.Dns.resolve(host)? } catch {
+                _e => fail http.FetchError.NoAddress { host: host.clone() }
+            }
+        }
+        if block {
+            for addr in found {
+                if coagula.core.is_cloud_metadata_host(addr) {
+                    fail http.FetchError.PrivateAddress { host: host.clone(), addr: addr.clone() }
+                }
+            }
+        }
+        found
+    }
+}
+
+/// A collection to open in the UI, and what is wrong with the file it was meant to come from.
+priv struct Opened {
+    pub collection: coagula.core.Collection,
+    /// Where Save writes. Empty when the file could not be read, so Save cannot replace it.
+    pub path: str = "",
+    pub problem: str = "",
+}
+
+priv fn open_collection(args: [str]) -> Opened needs { std.sys.Fs } {
+    if args.len() < 2u64 {
+        return Opened { collection: starter_collection() }
+    }
+    let path = args[1]
+    let exists = try { let _ = std.sys.Fs.read(path)?; true } catch {
+        std.sys.IoError { kind, .. } => kind != .NotFound
+    }
+    if !exists {
+        return Opened { collection: starter_collection(), path: path.clone() }
+    }
+    match read_collection(path) {
+        .Ok(col) => Opened { collection: col, path: path.clone() }
+        .Err(msg) => Opened {
+            collection: starter_collection(),
+            problem: "Showing the starter collection: $msg. Your file is untouched.",
+        }
+    }
+}
+
+priv fn starter_collection() -> coagula.core.Collection {
     let col = coagula.core.Collection { name: "coagula-starter", base_url: "https://httpbin.org" }
     let env = coagula.core.Environment.new("httpbin")
     env.set("BASE_URL", "https://httpbin.org", false)
@@ -1186,10 +987,10 @@ priv fn load_or_default_collection(path: Option<str>) -> coagula.core.Collection
     col
 }
 
-priv fn default_reactor_config() -> http.ClientReactorConfig {
+priv fn reactor_config(allow_private_ips: bool) -> http.ClientReactorConfig {
     http.ClientReactorConfig {
         allow_http: true,
-        allow_private_ips: true,
+        allow_private_ips,
         max_idle_per_host: 64u64,
         max_idle_total: 256u64,
     }
@@ -1210,219 +1011,160 @@ pub fn main() -> u8 {
         std.sys.SystemStdio,
     } {
         let args = std.os.args()
-        if args.len() == 0u64 {
-            print_help(default_color())
-            return 0u8
-        }
-        let cmd = args[0]
-        if cmd == "-h" || cmd == "--help" || cmd == "help" {
-            print_help(default_color())
-            return 0u8
-        }
-        if cmd == "-v" || cmd == "--version" || cmd == "version" {
-            print_line("coagula ${coagula.core.VERSION} (Blood 0.0.23)")
-            return 0u8
-        }
-        if cmd == "import" {
-            return cmd_import(args.view_of())
-        }
-        if cmd == "shape" {
-            return provide { std.sys.SystemFs } {
-                cmd_shape(args.view_of())
+        try {
+            let cmd = if args.len() > 0u64 { args[0].clone() } else { "help" }
+            let rest = Args { items: args.clone(), at: 1u64 }
+            if args.len() > 1u64 && (args[1] == "--help" || args[1] == "-h") {
+                cmd = "help"
             }
-        }
-        if cmd == "history" {
-            return provide { std.sys.SystemFs, std.sys.Clock.Live } {
-                cmd_history(args.view_of())
-            }
-        }
-
-        // Single-request HTTP commands use lightweight ClientFetch (no PoolTasks / Reactor threads!)
-        if coagula.core.HttpMethod.from_str(cmd) is .Some(m) {
-            return provide {
-                std.sys.SystemFs,
-                std.sys.Clock.Live,
-                std.sys.Net.Live,
-                std.sys.Dns.Live,
-                std.sys.Poll.Live,
-                std.sys.Random.Live,
-                std.sys.TlsRoots.Live,
-                http.DnsLookup,
-                http.ClientFetch(default_fetch_config()),
-                http.Client.Decompress(67108864u64),
-            } {
-                cmd_http_verb(m, args.view_of())
-            }
-        }
-        if cmd == "graphql" || cmd == "gql" {
-            return provide {
-                std.sys.SystemFs,
-                std.sys.Clock.Live,
-                std.sys.Net.Live,
-                std.sys.Dns.Live,
-                std.sys.Poll.Live,
-                std.sys.Random.Live,
-                std.sys.TlsRoots.Live,
-                http.DnsLookup,
-                http.ClientFetch(default_fetch_config()),
-                http.Client.Decompress(67108864u64),
-            } {
-                cmd_graphql(args.view_of())
-            }
-        }
-        if cmd == "run" {
-            return provide {
-                std.sys.SystemFs,
-                std.sys.Clock.Live,
-                std.sys.Net.Live,
-                std.sys.Dns.Live,
-                std.sys.Poll.Live,
-                std.sys.Random.Live,
-                std.sys.TlsRoots.Live,
-                http.DnsLookup,
-                http.ClientFetch(default_fetch_config()),
-                http.Client.Decompress(67108864u64),
-            } {
-                cmd_run(args.view_of())
-            }
-        }
-        if cmd == "workflow" {
-            return provide {
-                std.sys.SystemFs,
-                std.sys.Clock.Live,
-                std.sys.Net.Live,
-                std.sys.Dns.Live,
-                std.sys.Poll.Live,
-                std.sys.Random.Live,
-                std.sys.TlsRoots.Live,
-                std.tasks.PoolTasks,
-                http.DnsLookup,
-                http.Client.Reactor(default_reactor_config()),
-                http.Client.Decompress(67108864u64),
-            } {
-                cmd_workflow(args.view_of())
-            }
-        }
-
-        // Concurrent network commands (bench, race, diff, mcp)
-        if cmd == "bench" {
-            return provide {
-                std.sys.Clock.Live,
-                std.sys.Net.Live,
-                std.sys.Dns.Live,
-                std.sys.Poll.Live,
-                std.sys.Random.Live,
-                std.sys.TlsRoots.Live,
-                std.tasks.PoolTasks,
-                http.DnsLookup,
-            } {
-                cmd_bench(args.view_of())
-            }
-        }
-        if cmd == "race" {
-            return provide {
-                std.sys.Clock.Live,
-                std.sys.Net.Live,
-                std.sys.Dns.Live,
-                std.sys.Poll.Live,
-                std.sys.Random.Live,
-                std.sys.TlsRoots.Live,
-                std.tasks.PoolTasks,
-                http.DnsLookup,
-                http.Client.Reactor(default_reactor_config()),
-                http.Client.Decompress(67108864u64),
-            } {
-                cmd_race(args.view_of())
-            }
-        }
-        if cmd == "diff" {
-            return provide {
-                std.sys.Clock.Live,
-                std.sys.Net.Live,
-                std.sys.Dns.Live,
-                std.sys.Poll.Live,
-                std.sys.Random.Live,
-                std.sys.TlsRoots.Live,
-                std.tasks.PoolTasks,
-                http.DnsLookup,
-                http.Client.Reactor(default_reactor_config()),
-                http.Client.Decompress(67108864u64),
-            } {
-                cmd_diff(args.view_of())
-            }
-        }
-        if cmd == "mcp" {
-            let db_path = "coagula-history.db"
-            let j: u64 = 1u64
-            while j + 1u64 < args.len() {
-                if args[j] == "--db" {
-                    db_path = args[j + 1u64].clone()
+            match cmd {
+                "-h" | "--help" | "help" => {
+                    print_help(default_color(1))
+                    return 0u8
                 }
-                j += 1u64
+                "-v" | "--version" | "version" => {
+                    print_line("coagula ${coagula.core.VERSION} (Blood 0.0.23)")
+                    return 0u8
+                }
+                "import" => return cmd_import(args.view_of())
+                "shape" => return provide { std.sys.SystemFs, std.tasks.PoolTasks } { cmd_shape(args.view_of()) }
+                "history" => return provide { std.sys.SystemFs, std.sys.Clock.Live } { cmd_history(args.view_of()) }
+                _ => ()
             }
-            return try {
-                provide {
-                    std.sys.Host,
+
+            // Single requests use lightweight ClientFetch (no PoolTasks / Reactor threads!)
+            let verb = coagula.core.HttpMethod.from_str(cmd)
+            let bare_url = cmd.starts_with("-") || cmd.starts_with("http://") || cmd.starts_with("https://")
+            if verb is .Some(_) || bare_url || cmd == "graphql" || cmd == "gql" || cmd == "run" {
+                return provide {
+                    std.sys.SystemFs,
+                    std.sys.Clock.Live,
+                    std.sys.Net.Live,
+                    std.sys.Dns.Live,
+                    std.sys.Poll.Live,
+                    std.sys.Random.Live,
+                    std.sys.TlsRoots.Live,
+                    http.DnsLookup,
+                    http.ClientFetch(default_fetch_config()),
+                    http.Client.Decompress(67108864u64),
+                } {
+                    if cmd == "run" {
+                        cmd_run(mut rest)?
+                    } else if cmd == "graphql" || cmd == "gql" {
+                        cmd_graphql(mut rest)?
+                    } else {
+                        if bare_url {
+                            rest.at = 0u64
+                        }
+                        cmd_http(verb, mut rest)?
+                    }
+                }
+            }
+
+            if cmd == "bench" {
+                return provide {
+                    std.sys.SystemFs,
+                    std.sys.Clock.Live,
+                    std.sys.Net.Live,
+                    std.sys.Dns.Live,
+                    std.sys.Poll.Live,
+                    std.sys.Random.Live,
+                    std.sys.TlsRoots.Live,
                     std.tasks.PoolTasks,
                     http.DnsLookup,
-                    http.Client.Reactor(default_reactor_config()),
-                    http.Client.Decompress(67108864u64),
-                    sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}),
                 } {
-                    cmd_mcp(args.view_of())
-                }
-            } catch {
-                e => {
-                    std.sys.Stdio.eprintln("coagula mcp: sqlite error: $e")
-                    1u8
+                    cmd_bench(mut rest)?
                 }
             }
-        }
-        if cmd == "tui" {
-            return provide {
-                std.sys.Host,
-                std.os.Libc,
-                std.os.ExitCleanup,
-                terminal.HostSys,
-                terminal.TermWakeCtlSys,
-                std.tasks.PoolTasks,
-                http.DnsLookup,
-                http.Client.Reactor(default_reactor_config()),
-                http.Client.Decompress(67108864u64),
-            } {
-                let p: Option<str> = if args.len() >= 2u64 { .Some(args[1].clone()) } else { .None }
-                let col = load_or_default_collection(p)
-                coagula.tui.launch_tui(move col)
+            if cmd == "race" || cmd == "diff" || cmd == "workflow" {
+                return provide {
+                    std.sys.SystemFs,
+                    std.sys.Clock.Live,
+                    std.sys.Net.Live,
+                    std.sys.Dns.Live,
+                    std.sys.Poll.Live,
+                    std.sys.Random.Live,
+                    std.sys.TlsRoots.Live,
+                    std.tasks.PoolTasks,
+                    http.DnsLookup,
+                    http.Client.Reactor(reactor_config(true)),
+                    http.Client.Decompress(67108864u64),
+                } {
+                    match cmd {
+                        "race" => cmd_race(mut rest)?
+                        "diff" => cmd_diff(mut rest)?
+                        _ => cmd_workflow(mut rest)?
+                    }
+                }
             }
-        }
-        if cmd == "ui" {
-            return provide {
-                std.sys.Host,
-                std.os.Libc,
-                std.os.ExitCleanup,
-                std.tasks.PoolTasks,
-                http.DnsLookup,
-                http.Client.Reactor(default_reactor_config()),
-                http.Client.Decompress(67108864u64),
-                ui.WindowHost,
-            } {
-                let p: Option<str> = if args.len() >= 2u64 { .Some(args[1].clone()) } else { .None }
-                let col = load_or_default_collection(p)
-                let p_str = if args.len() >= 2u64 { args[1].clone() } else { "" }
-                try {
-                    provide { sql.sqlite.Open("coagula-history.db", sql.sqlite.OpenOptions {}) } {
-                        coagula.ui.launch_desktop_with_path(move col, p_str, "coagula-history.db")
+            if cmd == "mcp" {
+                let o = provide { std.sys.SystemFs, std.sys.FsSys } { parse_mcp_options(mut rest)? }
+                return try {
+                    provide {
+                        std.sys.Host,
+                        std.tasks.PoolTasks,
+                        NoMetadataLookup(o.policy.block_cloud_metadata),
+                        http.Client.Reactor(reactor_config(o.policy.allow_private_ips)),
+                        http.Client.Decompress(67108864u64),
+                        sql.sqlite.Open(o.db, sql.sqlite.OpenOptions {}),
+                    } {
+                        coagula.mcp.serve_stdio_with_policy(o.policy, o.db)
                     }
                 } catch {
-                    e => {
-                        std.sys.Stdio.eprintln("coagula ui: sqlite error: $e")
-                        1u8
+                    e => complain("cannot open the history database '${o.db}': $e")
+                }
+            }
+            if cmd == "tui" {
+                return provide {
+                    std.sys.Host,
+                    std.os.Libc,
+                    std.os.ExitCleanup,
+                    terminal.HostSys,
+                    terminal.TermWakeCtlSys,
+                    std.tasks.PoolTasks,
+                    http.DnsLookup,
+                    http.Client.Reactor(reactor_config(true)),
+                    http.Client.Decompress(67108864u64),
+                } {
+                    let opened = open_collection(args.view_of())
+                    if opened.problem.len() > 0u64 {
+                        return complain(opened.problem)
+                    }
+                    coagula.tui.launch_tui(opened.collection)
+                }
+            }
+            if cmd == "ui" {
+                return provide {
+                    std.sys.Host,
+                    std.os.Libc,
+                    std.os.ExitCleanup,
+                    std.tasks.PoolTasks,
+                    http.DnsLookup,
+                    http.Client.Reactor(reactor_config(true)),
+                    http.Client.Decompress(67108864u64),
+                    ui.WindowHost,
+                } {
+                    let opened = open_collection(args.view_of())
+                    try {
+                        provide { sql.sqlite.Open("coagula-history.db", sql.sqlite.OpenOptions {}) } {
+                            coagula.ui.launch_desktop_with_path(opened.collection, opened.path, "coagula-history.db", opened.problem)
+                        }
+                    } catch {
+                        e => complain("cannot open the history database: $e")
                     }
                 }
             }
+            fail Usage { message: "unknown command '$cmd' (see coagula --help)" }
+        } catch {
+            Usage { message } => {
+                if message.len() == 0u64 {
+                    print_help(default_color(1))
+                    0u8
+                } else {
+                    std.sys.Stdio.eprintln("coagula: $message")
+                    EXIT_USAGE
+                }
+            }
         }
-
-        std.sys.Stdio.eprintln("coagula: unknown command '$cmd' (run `coagula --help`)")
-        2u8
     }
 }

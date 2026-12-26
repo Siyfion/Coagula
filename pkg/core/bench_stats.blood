@@ -41,6 +41,9 @@ pub struct BenchReport {
     pub overflow_count: u64 = 0u64,
     pub statuses: Vec<StatusCount>,
     pub buckets: Vec<BenchBucket>,
+    /// Why the first request without a response failed.
+    @std.Json(omit_empty)
+    pub first_error: str = "",
 }
 
 priv fn percentile_sorted(sorted: [u64], pct: u64) -> u64 {

@@ -54,6 +54,7 @@ priv fn render_template_into(
     env: Environment,
     mut secrets: Vec<str>,
     mut missing: Vec<str>,
+    mut used: Vec<str>,
 ) -> str {
     let b: [u8] = input
     let n = b.len()
@@ -87,6 +88,10 @@ priv fn render_template_into(
             if env.find_index_bytes(b[ks..ke]) is .Some(idx) {
                 let v = env.vars[idx]
                 out.push_str(v.value)
+                push_unique_str(mut used, v.key)
+                if v.source is .OsEnv { var_name } {
+                    push_unique_str(mut used, var_name)
+                }
                 if v.secret && v.value.len() > 0u64 {
                     push_unique_str(mut secrets, v.value)
                 }
@@ -114,7 +119,8 @@ priv fn render_template_into(
 pub fn render_template(input: str, env: Environment) -> RenderedTemplate {
     let secrets: Vec<str> = []
     let missing: Vec<str> = []
-    let text = render_template_into(input, env, mut secrets, mut missing)
+    let used: Vec<str> = []
+    let text = render_template_into(input, env, mut secrets, mut missing, mut used)
     RenderedTemplate {
         text,
         secrets_used: secrets,
@@ -132,127 +138,212 @@ pub fn is_sensitive_header(name: str) -> bool {
         10u64 => bytes_eq_ascii_lower(b, "set-cookie")
         12u64 => bytes_eq_ascii_lower(b, "x-auth-token")
         13u64 => bytes_eq_ascii_lower(b, "authorization")
-        16u64 => bytes_eq_ascii_lower(b, "www-authenticate")
-        18u64 => bytes_eq_ascii_lower(b, "proxy-authenticate")
         19u64 => bytes_eq_ascii_lower(b, "proxy-authorization")
         _ => false
     }
 }
 
-priv fn build_extra_needles(secrets: [str]) -> Vec<str> {
-    let extra: Vec<str> = []
-    for secret in secrets {
-        if secret.len() > 0u64 {
-            let sb: [u8] = secret
-            if std.bytes.find_byte(sb, 0u64, sb.len(), 47u8) < sb.len() {
-                let escaped = secret.replace("/", "\\/")
-                push_unique_str(mut extra, escaped)
-            }
-            // Guard against truncated echo leaks (e.g. 36-char sample clips)
-            if sb.len() >= 24u64 {
-                let cut: u64 = 16u64
-                while cut > 8u64 && (sb[cut] & 192u8) == 128u8 {
-                    cut -= 1u64
-                }
-                if cut >= 8u64 {
-                    let prefix = std.text.from_utf8_slice(sb[0..cut]) ?? ""
-                    push_unique_str(mut extra, prefix)
-                }
-            }
-        }
-    }
-    extra
+/// One form of a secret to look for. `min` bytes identify it: all of a short secret, or the first
+/// 16 of a long one, so a copy that was cut off is found too.
+priv struct Needle {
+    pub text: str,
+    pub min: u64,
 }
 
-priv fn replace_needle_if_found(text: str, needle: str) -> Option<str> {
-    let nb: [u8] = needle
-    let nlen = nb.len()
+priv fn push_needle(mut out: Vec<Needle>, text: str) {
+    let b: [u8] = text
+    if b.len() == 0u64 {
+        return
+    }
+    let min = b.len()
+    if min >= 24u64 {
+        min = 16u64
+        while min > 8u64 && (b[min] & 192u8) == 128u8 {
+            min -= 1u64
+        }
+    }
+    out.push(Needle { text: text.clone(), min })
+}
+
+/// Every form in which `secrets` may appear, including with JSON-escaped slashes.
+priv fn build_needles(secrets: [str]) -> Vec<Needle> {
+    let out: Vec<Needle> = Vec.with_capacity<Needle>(secrets.len())
+    for s in secrets {
+        push_needle(mut out, s)
+        if s.contains("/") {
+            push_needle(mut out, s.replace("/", "\\/"))
+        }
+    }
+    out
+}
+
+/// Where `n` ends when it starts at `at`: as far as the text keeps matching the secret.
+priv fn needle_end(tb: [u8], at: u64, n: Needle) -> u64 {
+    let nb: [u8] = n.text
+    let k = n.min
+    while k < nb.len() && at + k < tb.len() && tb[at + k] == nb[k] {
+        k += 1u64
+    }
+    at + k
+}
+
+priv fn replace_needle_if_found(text: str, n: Needle) -> Option<str> {
     let tb: [u8] = text
     let tlen = tb.len()
-    if nlen == 0u64 || nlen > tlen {
+    let nb: [u8] = n.text
+    let probe = nb[0..n.min]
+    if n.min > tlen {
         return .None
     }
-    let first = std.bytes.find(tb, 0u64, tlen, nb)
-    if first >= tlen {
+    let hit = std.bytes.find(tb, 0u64, tlen, probe)
+    if hit >= tlen {
         return .None
     }
     let out = std.bytes.Bytes.with_capacity(tlen + 16u64)
     let pos: u64 = 0u64
-    let hit = first
     while hit < tlen {
-        if hit > pos {
-            out.push_bytes(tb[pos..hit])
-        }
+        out.push_bytes(tb[pos..hit])
         out.push_str("[REDACTED]")
-        pos = hit + nlen
-        if pos + nlen > tlen {
+        pos = needle_end(tb, hit, n)
+        if pos + n.min > tlen {
             break
         }
-        hit = std.bytes.find(tb, pos, tlen, nb)
+        hit = std.bytes.find(tb, pos, tlen, probe)
     }
-    if pos < tlen {
-        out.push_bytes(tb[pos..tlen])
-    }
-    .Some(out.into_str() ?? text.clone())
+    out.push_bytes(tb[pos..tlen])
+    .Some(out.into_str() ?? "[REDACTED]")
 }
 
-priv fn redact_with_pairs(text: str, secrets: [str], extra: [str]) -> str {
-    if (secrets.len() == 0u64 && extra.len() == 0u64) || text.len() == 0u64 {
-        return text.clone()
-    }
-    let modified = false
-    let cur = ""
-    for needle in secrets {
-        if needle.len() == 0u64 {
-            continue
-        }
-        if modified {
-            if replace_needle_if_found(cur, needle) is .Some(next) {
-                cur = next
-            }
-        } else {
-            if replace_needle_if_found(text, needle) is .Some(next) {
-                cur = next
-                modified = true
-            }
+priv fn redact_with_needles(text: str, needles: [Needle]) -> str {
+    let cur: Option<str> = .None
+    for n in needles {
+        let next = if cur is .Some(c) { replace_needle_if_found(c, n) } else { replace_needle_if_found(text, n) }
+        if next is .Some(_) {
+            cur = next
         }
     }
-    for needle in extra {
-        if modified {
-            if replace_needle_if_found(cur, needle) is .Some(next) {
-                cur = next
-            }
-        } else {
-            if replace_needle_if_found(text, needle) is .Some(next) {
-                cur = next
-                modified = true
-            }
-        }
-    }
-    if modified { cur } else { text.clone() }
+    cur ?? text.clone()
 }
 
-priv fn any_needle_in_bytes(haystack: [u8], needles: [str]) -> bool {
-    let hlen = haystack.len()
-    for needle in needles {
-        let nb: [u8] = needle
-        if nb.len() > 0u64 && nb.len() <= hlen {
-            if std.bytes.find(haystack, 0u64, hlen, nb) < hlen {
-                return true
-            }
+priv fn any_needle_in_bytes(haystack: [u8], needles: [Needle]) -> bool {
+    for n in needles {
+        let nb: [u8] = n.text
+        if n.min <= haystack.len() && std.bytes.find(haystack, 0u64, haystack.len(), nb[0..n.min]) < haystack.len() {
+            return true
         }
     }
     false
 }
 
-/// Structurally scrubs all secret values (including JSON-escaped slashes and 16-char
-/// prefixes of long tokens >= 24 bytes so upstream truncation cannot bypass redaction).
+/// Structurally scrubs all secret values, including JSON-escaped slashes and copies of long tokens
+/// that were cut off, so upstream truncation cannot bypass redaction.
 pub fn redact_secrets(text: str, secrets: [str]) -> str {
     if secrets.len() == 0u64 || text.len() == 0u64 {
         return text.clone()
     }
-    let extra = build_extra_needles(secrets)
-    redact_with_pairs(text, secrets, extra.view_of())
+    let needles = build_needles(secrets)
+    redact_with_needles(text, needles.view_of())
+}
+
+/// Whether a JSON key or query parameter usually holds a credential (`access_token`, `apiKey`,
+/// `client-secret`), and not paging state such as `next_page_token`.
+priv fn is_credential_name(name: [u8]) -> bool {
+    let norm = std.bytes.Bytes.with_capacity(name.len())
+    for c in name {
+        if c >= 65u8 && c <= 90u8 {
+            norm.push_byte(c + 32u8)
+        } else if c != 45u8 && c != 95u8 {
+            norm.push_byte(c)
+        }
+    }
+    let n = norm.into_str() ?? ""
+    if n.ends_with("pagetoken") || n.ends_with("continuationtoken") {
+        return false
+    }
+    for suffix in ["token", "secret", "password", "passwd", "passphrase", "apikey", "accesskey", "privatekey", "authorization", "credential", "credentials", "signature"] {
+        if n.ends_with(suffix) {
+            return true
+        }
+    }
+    false
+}
+
+/// The index just past the closing quote of the JSON string that opens at `at`, or the end of the
+/// text when it was cut off.
+priv fn json_string_end(b: [u8], at: u64) -> u64 {
+    let i = at + 1u64
+    while i < b.len() {
+        if b[i] == 92u8 {
+            i += 2u64
+        } else if b[i] == 34u8 {
+            return i + 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    b.len()
+}
+
+/// Replaces string values under credential-like JSON keys. Works on text that was cut off, so it
+/// can be used on previews. Text that is not JSON comes back unchanged.
+pub fn redact_credential_fields(text: str) -> str {
+    let b: [u8] = text
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let from: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        i = std.bytes.find_byte(b, i, n, 34u8)
+        if i >= n {
+            break
+        }
+        let key_end = json_string_end(b, i)
+        let j = key_end
+        while j < n && std.bytes.is_space(b[j]) { j += 1u64 }
+        if j >= n || b[j] != 58u8 {
+            i = key_end
+            continue
+        }
+        j += 1u64
+        while j < n && std.bytes.is_space(b[j]) { j += 1u64 }
+        if j < n && b[j] == 34u8 && is_credential_name(b[(i + 1u64)..(key_end - 1u64)]) {
+            out.push_bytes(b[from..j])
+            out.push_str("\"[REDACTED]\"")
+            i = json_string_end(b, j)
+            from = i
+        } else {
+            i = j
+        }
+    }
+    out.push_bytes(b[from..n])
+    out.into_str() ?? text.clone()
+}
+
+/// Replaces the values of credential-like query parameters in a URL.
+pub fn redact_url_credentials(url: str) -> str {
+    let b: [u8] = url
+    let q = std.bytes.find_byte(b, 0u64, b.len(), 63u8)
+    if q >= b.len() {
+        return url.clone()
+    }
+    let stop = std.bytes.find_byte(b, q, b.len(), 35u8)
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    out.push_bytes(b[0..q])
+    let at = q
+    while at < stop {
+        // b[at] is the '?' or '&' before this pair.
+        let end = std.bytes.find_byte(b, at + 1u64, stop, 38u8)
+        let eq = std.bytes.find_byte(b, at + 1u64, end, 61u8)
+        if eq < end && is_credential_name(b[(at + 1u64)..eq]) {
+            out.push_bytes(b[at..(eq + 1u64)])
+            out.push_str("[REDACTED]")
+        } else {
+            out.push_bytes(b[at..end])
+        }
+        at = end
+    }
+    out.push_bytes(b[stop..b.len()])
+    out.into_str() ?? url.clone()
 }
 
 priv fn extract_request_secrets_into(req: RequestSpec, mut out: Vec<str>) {
@@ -303,51 +394,36 @@ pub fn extract_request_secrets(req: RequestSpec) -> Vec<str> {
 
 /// Scrubs response headers and UTF-8 body bytes BEFORE `--shape`, `--extract`,
 /// truncation, UI display, or SQLite persistence can see raw tokens.
-pub fn scrub_response(resp: ResponseData, secrets: [str]) -> ResponseData {
-    let extra = if secrets.len() > 0u64 { build_extra_needles(secrets) } else { [] }
-    let ev = extra.view_of()
+pub fn scrub_response(move resp: ResponseData, secrets: [str]) -> ResponseData {
+    let needles = build_needles(secrets)
+    let nv = needles.view_of()
     let safe_headers: Vec<Header> = Vec.with_capacity<Header>(resp.headers.len())
     for h in resp.headers {
         let val = if is_sensitive_header(h.name) {
             "[REDACTED]"
         } else {
-            redact_with_pairs(h.value, secrets, ev)
+            redact_with_needles(h.value, nv)
         }
         safe_headers.push(Header { name: h.name.clone(), value: val, enabled: h.enabled })
     }
 
-    let body_view = resp.body.view_of()
-    let has_hit = !resp.is_binary
-        && secrets.len() > 0u64
-        && (any_needle_in_bytes(body_view, secrets) || any_needle_in_bytes(body_view, ev))
-    let safe_body: Vec<u8> = if !has_hit {
-        resp.body.clone()
-    } else {
-        let txt_opt: Option<str> = try { .Some(std.text.from_utf8_slice(body_view)?) } catch {
-            std.Malformed { .. } => .None
-        }
-        if txt_opt is .Some(txt_res) {
-            if txt_res.len() > 0u64 {
-                let clean = redact_with_pairs(txt_res, secrets, ev)
-                std.bytes.of_str(clean)
-            } else {
-                resp.body.clone()
-            }
-        } else {
-            resp.body.clone()
-        }
+    let safe_url = redact_with_needles(resp.url, nv)
+    let ResponseData { status, status_text, body, timing, is_binary, .. } = move resp
+    // The body is large and almost always clean: move it through, copy only to rewrite it.
+    if !is_binary && any_needle_in_bytes(body.view_of(), nv) {
+        // Not binary, so the body is valid UTF-8.
+        body = std.bytes.of_str(redact_with_needles(std.text.from_utf8_slice(body.view_of()) ?? "", nv))
     }
 
-    let safe_size = safe_body.len()
     ResponseData {
-        status: resp.status,
-        status_text: resp.status_text.clone(),
+        status,
+        status_text,
         headers: safe_headers,
-        body: safe_body,
-        timing: resp.timing,
-        size_bytes: safe_size,
-        url: redact_with_pairs(resp.url, secrets, ev),
-        is_binary: resp.is_binary,
+        size_bytes: body.len(),
+        body,
+        timing,
+        url: safe_url,
+        is_binary,
     }
 }
 
@@ -356,23 +432,27 @@ pub struct ResolvedRequest {
     pub spec: RequestSpec,
     pub secrets_used: Vec<str>,
     pub missing_vars: Vec<str>,
+    /// Every variable that was substituted, by collection name and by OS variable name, so
+    /// `[secrets]` policy rules hold however the collection spells or renames them.
+    pub used_vars: Vec<str>,
 }
 
 /// Resolves all `{{var}}` references in a request URL, enabled headers, and body.
 pub fn resolve_request(req: RequestSpec, env: Environment) -> ResolvedRequest {
     let secrets: Vec<str> = []
     let missing: Vec<str> = []
+    let used: Vec<str> = []
 
-    let url_text = render_template_into(req.url, env, mut secrets, mut missing)
-    let body_text = render_template_into(req.body, env, mut secrets, mut missing)
+    let url_text = render_template_into(req.url, env, mut secrets, mut missing, mut used)
+    let body_text = render_template_into(req.body, env, mut secrets, mut missing, mut used)
 
     let headers: Vec<Header> = Vec.with_capacity<Header>(req.headers.len())
     for h in req.headers {
         if !h.enabled {
             continue
         }
-        let nt = render_template_into(h.name, env, mut secrets, mut missing)
-        let vt = render_template_into(h.value, env, mut secrets, mut missing)
+        let nt = render_template_into(h.name, env, mut secrets, mut missing, mut used)
+        let vt = render_template_into(h.value, env, mut secrets, mut missing, mut used)
         headers.push(Header { name: nt, value: vt, enabled: true })
     }
 
@@ -392,28 +472,29 @@ pub fn resolve_request(req: RequestSpec, env: Environment) -> ResolvedRequest {
         spec: resolved_spec,
         secrets_used: secrets,
         missing_vars: missing,
+        used_vars: used,
     }
 }
 
 /// Returns a copy of `req` with all known secrets and sensitive headers scrubbed.
 pub fn scrub_request(req: RequestSpec, secrets: [str]) -> RequestSpec {
-    let extra = if secrets.len() > 0u64 { build_extra_needles(secrets) } else { [] }
-    let ev = extra.view_of()
+    let needles = build_needles(secrets)
+    let nv = needles.view_of()
     let headers: Vec<Header> = Vec.with_capacity<Header>(req.headers.len())
     for h in req.headers {
         let val = if is_sensitive_header(h.name) {
             "[REDACTED]"
         } else {
-            redact_with_pairs(h.value, secrets, ev)
+            redact_with_needles(h.value, nv)
         }
         headers.push(Header { name: h.name.clone(), value: val, enabled: h.enabled })
     }
     RequestSpec {
         name: req.name.clone(),
         method: req.method,
-        url: redact_with_pairs(req.url, secrets, ev),
+        url: redact_with_needles(req.url, nv),
         headers,
-        body: redact_with_pairs(req.body, secrets, ev),
+        body: redact_with_needles(req.body, nv),
         timeout_ms: req.timeout_ms,
         follow_redirects: req.follow_redirects,
         description: req.description.clone(),

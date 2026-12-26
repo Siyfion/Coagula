@@ -1,0 +1,641 @@
+namespace coagula.engine
+
+/// Per-connection receive size while a response head is incomplete.
+priv const WIRE_HEAD_CHUNK: u64 = 16384u64
+/// Per-shard scratch receive size for response bodies, which are counted and discarded.
+priv const WIRE_BODY_CHUNK: u64 = 65536u64
+priv const WIRE_MAX_INTERIM: u8 = 8u8
+
+@derive(Copy, Eq)
+priv enum WirePhase { Idle, Connecting, Sending, Head, Body }
+
+priv struct WireConn {
+    pub fd: i32 = -1i32,
+    pub gen: u32 = 0u32,
+    pub phase: WirePhase = WirePhase.Idle,
+    /// Write interest is armed only while a send is blocked, so the usual request costs no poller syscall.
+    pub want_write: bool = false,
+    pub addr_idx: u64 = 0u64,
+    pub t0_ns: u64 = 0u64,
+    pub deadline_ns: u64 = 0u64,
+    pub sent: u64 = 0u64,
+    pub reused: bool = false,
+    pub retried: bool = false,
+    pub saw_bytes: bool = false,
+    pub interim: u8 = 0u8,
+    pub rx: std.bytes.Bytes,
+    pub scan: u64 = 0u64,
+    pub status: u16 = 0u16,
+    pub close_after: bool = false,
+    pub framing: http.BodyFraming = http.BodyFraming.Empty,
+    pub remaining: u64 = 0u64,
+    pub chunked: http.ChunkedDecoder,
+    pub body_bytes: u64 = 0u64,
+}
+
+/// The immutable half of a shard: one pre-serialised request replayed on every connection.
+priv struct WireTarget {
+    pub wire: std.bytes.Bytes,
+    pub addrs: Vec<std.sys.SocketAddr>,
+    pub head_only: bool,
+    pub replayable: bool,
+    pub connect_ns: u64,
+    pub total_ns: u64,
+}
+
+priv struct WireShard {
+    pub conns: Vec<WireConn>,
+    pub samples: Vec<BenchSample>,
+    pub scratch: std.bytes.Bytes,
+    pub decoded: std.bytes.Bytes,
+    /// A lower bound on the earliest deadline of any in-flight request.
+    pub next_sweep_ns: u64,
+    pub in_flight: u64,
+    pub why: str = "",
+}
+
+@derive(Copy, Eq)
+priv enum WireIo { Moved { n: u64 }, Blocked, Ended, Failed }
+
+/// Headers whose semantics (deferred bodies, forced close, upgrades) need the full HTTP client.
+priv fn wire_needs_full_client(spec: coagula.core.RequestSpec) -> bool {
+    for h in spec.headers {
+        if h.enabled && (coagula.core.ascii_eq_ignore_case(h.name, "expect")
+            || coagula.core.ascii_eq_ignore_case(h.name, "connection")
+            || coagula.core.ascii_eq_ignore_case(h.name, "upgrade")
+            || coagula.core.ascii_eq_ignore_case(h.name, "transfer-encoding"))
+        {
+            return true
+        }
+    }
+    false
+}
+
+/// Serialises `spec` once through the HTTP package's own validating formatter. `.None` sends the
+/// caller to the general reactor, which reports the same failures it always has.
+priv fn wire_target(
+    spec: coagula.core.RequestSpec,
+    req: http.ClientRequest,
+    url: http.Url,
+    raw_addrs: [str],
+) -> Option<WireTarget> {
+    if url.scheme != .Http || wire_needs_full_client(spec) {
+        return .None
+    }
+    let headers = ""
+    let has_ct = false
+    for e in req.headers.entries() {
+        let val = std.text.from_utf8_slice(e.value.view_of()) ?? return .None
+        headers.push(e.name)
+        headers.push(": ")
+        headers.push(val)
+        headers.push("\r\n")
+        if coagula.core.ascii_eq_ignore_case(e.name, "content-type") {
+            has_ct = true
+        }
+    }
+    if !has_ct && req.body.default_content_type() is .Some(ct) {
+        headers.push("Content-Type: ")
+        headers.push(ct)
+        headers.push("\r\n")
+    }
+    let head = http.format_request_head(req.method, url, "*/*", headers, spec.body.len(), true) ?? return .None
+    let wire = std.bytes.Bytes.with_capacity(head.len() + spec.body.len())
+    wire.push_str(head)
+    wire.push_str(spec.body)
+
+    let port = if url.port == 0u16 { 80u16 } else { url.port }
+    let addrs: Vec<std.sys.SocketAddr> = []
+    let v6: Vec<std.sys.SocketAddr> = []
+    for a in raw_addrs {
+        let ip = std.sys.IpAddr.parse(a) ?? return .None
+        let sa = std.sys.SocketAddr.from_ip(ip, port)
+        if sa.is_v4() { addrs.push(sa) } else { v6.push(sa) }
+    }
+    for sa in v6 { addrs.push(sa) }
+    let ms = 1000000u64
+    .Some(WireTarget {
+        wire,
+        addrs,
+        head_only: spec.method == .Head,
+        // Safe reads only, as the HTTP client itself retries.
+        replayable: spec.method == .Get || spec.method == .Head,
+        connect_ns: std.num.min(req.timeout.connect_ms, 86400000u64) * ms,
+        total_ns: std.num.min(req.timeout.total_ms, 86400000u64) * ms,
+    })
+}
+
+priv fn wire_io_of(e: std.sys.IoError) -> WireIo {
+    if e.kind is .WouldBlock || e.is_interrupted() { .Blocked } else { .Failed }
+}
+
+priv fn wire_recv(raw: i32, mut into: std.bytes.Bytes, max: u64) -> WireIo needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let out: WireIo = try {
+        let n = std.sys.Net.recv_upto(fd, mut into, max)?
+        if n == 0u64 { .Ended } else { .Moved { n } }
+    } catch { e => wire_io_of(e) }
+    let _ = std.os.into_raw(move fd)
+    out
+}
+
+priv fn wire_send(raw: i32, wire: std.bytes.Bytes, from: u64) -> WireIo needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let out: WireIo = try {
+        .Moved { n: std.sys.Net.send_from(fd, wire, from)? }
+    } catch { e => wire_io_of(e) }
+    let _ = std.os.into_raw(move fd)
+    out
+}
+
+priv fn wire_token(idx: u64, gen: u32) -> std.sys.Token {
+    std.sys.Token { raw: (gen.to_u64() << 32u64) | idx }
+}
+
+priv fn wire_close(mut c: WireConn, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    if c.fd >= 0i32 {
+        std.sys.Poll.deregister(mut poll, c.fd) ?? ()
+        std.sys.Net.close_quiet(std.os.from_raw(c.fd))
+        c.fd = -1i32
+    }
+    // Events already collected for the old descriptor carry the old generation and are ignored.
+    c.gen = (c.gen + 1u32) & 0x7fffffffu32
+    c.want_write = false
+    c.reused = false
+}
+
+priv fn wire_finish(mut s: WireShard, mut poll: std.sys.Poller, idx: u64, ok: bool) needs { std.sys.Net, std.sys.Poll } {
+    let t1 = std.perf.now_ns()
+    let t0 = s.conns[idx].t0_ns
+    s.samples.push(BenchSample {
+        ok,
+        status: if ok { s.conns[idx].status } else { 0u16 },
+        latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
+        bytes: if ok { s.conns[idx].body_bytes } else { 0u64 },
+    })
+    if !ok || s.conns[idx].close_after || s.conns[idx].rx.len() > 0u64 {
+        wire_close(mut s.conns[idx], mut poll)
+        s.conns[idx].rx.clear()
+    } else {
+        s.conns[idx].reused = true
+    }
+    s.conns[idx].phase = .Idle
+    s.in_flight -= 1u64
+}
+
+priv fn wire_lose(mut s: WireShard, mut poll: std.sys.Poller, idx: u64, reason: str) needs { std.sys.Net, std.sys.Poll } {
+    note_failure(mut s.why, reason)
+    wire_finish(mut s, mut poll, idx, false)
+}
+
+/// Retries once on a fresh connection when a kept-alive one died before answering anything.
+priv fn wire_fail(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget, idx: u64) needs { std.sys.Net, std.sys.Poll } {
+    let c = s.conns[idx]
+    let stale = c.reused && !c.saw_bytes && !c.retried && t.replayable
+    if stale {
+        wire_close(mut s.conns[idx], mut poll)
+        s.conns[idx].retried = true
+        wire_open(mut s, mut poll, t, idx, 0u64)
+    } else {
+        wire_lose(mut s, mut poll, idx, if s.conns[idx].saw_bytes { "connection closed during the response" } else { "connection closed before a response" })
+    }
+}
+
+priv fn wire_arm(mut s: WireShard, idx: u64, budget_ns: u64) {
+    let due = if budget_ns == 0u64 { std.u64.MAX } else { s.conns[idx].t0_ns + budget_ns }
+    s.conns[idx].deadline_ns = due
+    if due < s.next_sweep_ns {
+        s.next_sweep_ns = due
+    }
+}
+
+/// Dials `t.addrs[from..]` in order until one connects or is in progress.
+priv fn wire_open(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget, idx: u64, from: u64) needs { std.sys.Net, std.sys.Poll } {
+    let at = from
+    while at < t.addrs.len() {
+        let (raw, ready) = try {
+            match std.sys.Net.connect_start(t.addrs[at])? {
+                .Connected { fd } => (std.os.into_raw(move fd), true)
+                .InProgress { fd } => (std.os.into_raw(move fd), false)
+            }
+        } catch {
+            e => {
+                note_failure(mut s.why, "could not connect: ${e.kind}")
+                (-1i32, false)
+            }
+        }
+        if raw >= 0i32 {
+            s.conns[idx].fd = raw
+            s.conns[idx].addr_idx = at
+            s.conns[idx].want_write = !ready
+            s.conns[idx].phase = .Connecting
+            let interest = std.sys.Interest.of(if ready { .Readable } else { .Writable })
+            let watched = try {
+                std.sys.Poll.register(mut poll, raw, wire_token(idx, s.conns[idx].gen), interest)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if !watched {
+                wire_lose(mut s, mut poll, idx, "could not watch the connection")
+            } else if ready {
+                wire_start_request(mut s, mut poll, t, idx)
+            } else {
+                // Split what is left of the connect budget so one dead address cannot spend it all.
+                let now = std.perf.now_ns()
+                let due = s.conns[idx].t0_ns + t.connect_ns
+                let left = if t.connect_ns == 0u64 || due <= now { t.connect_ns } else {
+                    (now - s.conns[idx].t0_ns) + (due - now) / (t.addrs.len() - at)
+                }
+                wire_arm(mut s, idx, left)
+            }
+            return
+        }
+        at += 1u64
+    }
+    wire_lose(mut s, mut poll, idx, "could not connect")
+}
+
+priv fn wire_start_request(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget, idx: u64) needs { std.sys.Net, std.sys.Poll } {
+    s.conns[idx].phase = .Sending
+    s.conns[idx].sent = 0u64
+    s.conns[idx].saw_bytes = false
+    s.conns[idx].interim = 0u8
+    s.conns[idx].scan = 0u64
+    s.conns[idx].body_bytes = 0u64
+    s.conns[idx].rx.clear()
+    wire_arm(mut s, idx, t.total_ns)
+    wire_drive_send(mut s, mut poll, t, idx)
+}
+
+priv fn wire_interest(mut c: WireConn, mut poll: std.sys.Poller, idx: u64, write: bool) -> bool needs { std.sys.Poll } {
+    if c.want_write == write {
+        return true
+    }
+    let interest = if write { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) }
+    c.want_write = write
+    try {
+        std.sys.Poll.modify(mut poll, c.fd, wire_token(idx, c.gen), interest)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn wire_drive_send(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget, idx: u64) needs { std.sys.Net, std.sys.Poll } {
+    while s.conns[idx].sent < t.wire.len() {
+        match wire_send(s.conns[idx].fd, t.wire, s.conns[idx].sent) {
+            .Moved { n } => {
+                s.conns[idx].sent += n
+            }
+            .Blocked => {
+                if !wire_interest(mut s.conns[idx], mut poll, idx, true) {
+                    wire_fail(mut s, mut poll, t, idx)
+                }
+                return
+            }
+            .Ended | .Failed => {
+                wire_fail(mut s, mut poll, t, idx)
+                return
+            }
+        }
+    }
+    s.conns[idx].phase = .Head
+    if !wire_interest(mut s.conns[idx], mut poll, idx, false) {
+        wire_fail(mut s, mut poll, t, idx)
+    }
+}
+
+/// True when a `Connection` header line in `lines` lists `close` or `upgrade`, or an HTTP/1.0 reply
+/// does not ask for keep-alive.
+priv fn wire_must_close(lines: [u8], minor: u8) -> bool {
+    let keep = minor > 0u8
+    let at: u64 = 0u64
+    while at < lines.len() {
+        let nl = std.bytes.find_byte(lines, at, lines.len(), 10u8)
+        // "connection" is 10 bytes, so the colon position rejects nearly every line in one compare.
+        if nl > at + 10u64 && (lines[at] | 32u8) == 99u8 && std.bytes.eq_ignore_ascii_case(lines, at, at + 10u64, "connection") {
+            let line = std.text.from_utf8_slice(lines[at..nl]) ?? ""
+            if coagula.core.ascii_contains_ignore_case(line, "close") || coagula.core.ascii_contains_ignore_case(line, "upgrade") {
+                return true
+            }
+            if coagula.core.ascii_contains_ignore_case(line, "keep-alive") {
+                keep = true
+            }
+        }
+        at = nl + 1u64
+    }
+    !keep
+}
+
+/// Blanks the CRLF of RFC 9112 5.2 folded header lines in place; true when there was one.
+priv fn wire_unfold(mut rx: std.bytes.Bytes, end: u64) -> bool {
+    let hit = false
+    let i: u64 = 0u64
+    while i + 4u64 < end {
+        if rx.byte(i) == 13u8 && rx.byte(i + 1u64) == 10u8 && (rx.byte(i + 2u64) == 32u8 || rx.byte(i + 2u64) == 9u8) {
+            rx.set(i, 32u8)
+            rx.set(i + 1u64, 32u8)
+            hit = true
+        }
+        i += 1u64
+    }
+    hit
+}
+
+priv fn wire_parse_span(rx: std.bytes.Bytes, end: u64, head_only: bool) -> Option<http.ReplyHeadSpan> {
+    try { .Some(http.parse_reply_head_span(rx.view_range(0u64, end), head_only)?) } catch { http.BadReply { .. } => .None }
+}
+
+/// Consumes whatever head and body bytes are in `rx`, finishing the request when its framing completes.
+priv fn wire_on_head_bytes(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget, idx: u64) needs { std.sys.Net, std.sys.Poll } {
+    while true {
+        let scan = s.conns[idx].scan
+        let end = http.scan_head(s.conns[idx].rx.view_of(), mut scan) ?? 0u64
+        s.conns[idx].scan = scan
+        if end == 0u64 {
+            if s.conns[idx].rx.len() > http.MAX_REPLY_HEAD {
+                wire_lose(mut s, mut poll, idx, "response headers too large")
+            }
+            return
+        }
+        let span_opt = wire_parse_span(s.conns[idx].rx, end, t.head_only)
+        if span_opt is .None && wire_unfold(mut s.conns[idx].rx, end) {
+            span_opt = wire_parse_span(s.conns[idx].rx, end, t.head_only)
+        }
+        let .Some(span) = span_opt else {
+            wire_lose(mut s, mut poll, idx, "malformed response headers")
+            return
+        }
+        let must_close = wire_must_close(s.conns[idx].rx.view_range(span.head_start, span.head_end), span.minor)
+        if span.status >= 100u16 && span.status < 200u16 && span.status != 101u16 {
+            s.conns[idx].interim += 1u8
+            if must_close || s.conns[idx].interim > WIRE_MAX_INTERIM {
+                wire_lose(mut s, mut poll, idx, "no final response after 1xx")
+                return
+            }
+            s.conns[idx].rx.consume(span.body_start)
+            s.conns[idx].scan = 0u64
+            continue
+        }
+        s.conns[idx].status = span.status
+        s.conns[idx].framing = span.framing
+        // A reply that overtakes its own request body ends the exchange, but not cleanly.
+        s.conns[idx].close_after = must_close || span.status == 101u16 || s.conns[idx].sent < t.wire.len()
+        s.conns[idx].rx.consume(span.body_start)
+        match span.framing {
+            .Empty => s.conns[idx].remaining = 0u64
+            .Sized { len } => s.conns[idx].remaining = len
+            .Chunked => {
+                s.conns[idx].chunked = http.ChunkedDecoder.new()
+                if span.minor == 0u8 { s.conns[idx].close_after = true }
+            }
+            .UntilClose => s.conns[idx].close_after = true
+        }
+        s.conns[idx].phase = .Body
+        if !wire_interest(mut s.conns[idx], mut poll, idx, false) {
+            wire_lose(mut s, mut poll, idx, "could not watch the connection")
+            return
+        }
+        // Move the bytes that followed the head through the same path later body reads take.
+        s.scratch.clear()
+        s.scratch.push_bytes(s.conns[idx].rx.view_of())
+        s.conns[idx].rx.clear()
+        wire_on_body_bytes(mut s, mut poll, idx)
+        return
+    }
+}
+
+/// Counts and discards the body bytes in `s.scratch`.
+priv fn wire_on_body_bytes(mut s: WireShard, mut poll: std.sys.Poller, idx: u64) needs { std.sys.Net, std.sys.Poll } {
+    let got = s.scratch.len()
+    let done = false
+    match s.conns[idx].framing {
+        .Empty => {
+            done = true
+            if got > 0u64 { s.conns[idx].close_after = true }
+        }
+        .Sized { .. } => {
+            let rem = s.conns[idx].remaining
+            let take = if got < rem { got } else { rem }
+            s.conns[idx].remaining = rem - take
+            s.conns[idx].body_bytes += take
+            done = take == rem
+            // Bytes past the stated length leave the stream unusable for the next request.
+            if got > take { s.conns[idx].close_after = true }
+        }
+        .UntilClose => {
+            s.conns[idx].body_bytes += got
+        }
+        .Chunked => {
+            if got > 0u64 {
+                s.decoded.clear()
+                let used = try {
+                    s.conns[idx].chunked.feed(s.scratch.view_of(), mut s.decoded)?
+                } catch {
+                    http.BadReply { .. } => {
+                        wire_lose(mut s, mut poll, idx, "malformed chunked body")
+                        return
+                    }
+                }
+                s.conns[idx].body_bytes += s.decoded.len()
+                done = s.conns[idx].chunked.is_done()
+                if done && used < got { s.conns[idx].close_after = true }
+            }
+        }
+    }
+    s.scratch.clear()
+    if done {
+        // A 205 must not carry content.
+        if s.conns[idx].status == 205u16 && s.conns[idx].body_bytes > 0u64 {
+            wire_lose(mut s, mut poll, idx, "205 response with a body")
+        } else {
+            wire_finish(mut s, mut poll, idx, true)
+        }
+    }
+}
+
+priv fn wire_on_event(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget, idx: u64, ev: std.sys.PollEvent) needs { std.sys.Net, std.sys.Poll } {
+    match s.conns[idx].phase {
+        .Idle => {
+            // The peer closed (or spoke out of turn) between requests; the next one dials afresh.
+            wire_close(mut s.conns[idx], mut poll)
+        }
+        .Connecting => {
+            let fd = std.os.from_raw(s.conns[idx].fd)
+            let up = try {
+                std.sys.Net.connect_finish(fd)?
+                true
+            } catch {
+                e => {
+                    note_failure(mut s.why, "could not connect: ${e.kind}")
+                    false
+                }
+            }
+            let _ = std.os.into_raw(move fd)
+            if up {
+                wire_start_request(mut s, mut poll, t, idx)
+            } else {
+                let next = s.conns[idx].addr_idx + 1u64
+                wire_close(mut s.conns[idx], mut poll)
+                wire_open(mut s, mut poll, t, idx, next)
+            }
+        }
+        .Sending => {
+            if ev.readable || ev.hangup || ev.error {
+                // An early answer or a dead peer; the read path tells the two apart.
+                wire_read_head(mut s, mut poll, t, idx)
+            } else {
+                wire_drive_send(mut s, mut poll, t, idx)
+            }
+        }
+        .Head => wire_read_head(mut s, mut poll, t, idx)
+        .Body => {
+            match wire_recv(s.conns[idx].fd, mut s.scratch, WIRE_BODY_CHUNK) {
+                .Moved { .. } => wire_on_body_bytes(mut s, mut poll, idx)
+                .Blocked => ()
+                .Ended => {
+                    if s.conns[idx].framing is .UntilClose {
+                        wire_finish(mut s, mut poll, idx, true)
+                    } else {
+                        wire_lose(mut s, mut poll, idx, "connection closed during the response")
+                    }
+                }
+                .Failed => wire_lose(mut s, mut poll, idx, "connection lost during the response")
+            }
+        }
+    }
+}
+
+priv fn wire_read_head(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget, idx: u64) needs { std.sys.Net, std.sys.Poll } {
+    match wire_recv(s.conns[idx].fd, mut s.conns[idx].rx, WIRE_HEAD_CHUNK) {
+        .Moved { .. } => {
+            s.conns[idx].saw_bytes = true
+            wire_on_head_bytes(mut s, mut poll, t, idx)
+        }
+        .Blocked => {
+            if s.conns[idx].phase == .Sending { wire_drive_send(mut s, mut poll, t, idx) }
+        }
+        .Ended | .Failed => wire_fail(mut s, mut poll, t, idx)
+    }
+}
+
+/// Fails every request past its deadline and recomputes the bound for the next sweep.
+priv fn wire_sweep(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    let next: u64 = std.u64.MAX
+    for i in 0..s.conns.len() {
+        if s.conns[i].phase == .Idle {
+            continue
+        }
+        if now >= s.conns[i].deadline_ns {
+            if s.conns[i].phase == .Connecting && s.conns[i].addr_idx + 1u64 < t.addrs.len() {
+                let from = s.conns[i].addr_idx + 1u64
+                wire_close(mut s.conns[i], mut poll)
+                wire_open(mut s, mut poll, t, i, from)
+            } else {
+                wire_lose(mut s, mut poll, i, "timed out")
+            }
+        }
+        if s.conns[i].phase != .Idle && s.conns[i].deadline_ns < next {
+            next = s.conns[i].deadline_ns
+        }
+    }
+    s.next_sweep_ns = next
+}
+
+/// One shard of the cleartext load engine. Each connection stays registered for reads for its whole
+/// life and a reply triggers the next send on the same descriptor, so a warm request costs one
+/// `send`, one `recv`, and a share of one `kevent`/`epoll_wait`.
+priv fn run_wire_shard(
+    t: WireTarget,
+    n: u64,
+    shard_conc: u64,
+    claim: u64,
+    sample_hint: u64,
+    counter: std.sync.Atomic<u64>,
+) -> Batch needs { std.sys.Net, std.sys.Poll } {
+    let s = WireShard {
+        conns: Vec.with_capacity<WireConn>(shard_conc),
+        samples: Vec.with_capacity<BenchSample>(sample_hint),
+        scratch: std.bytes.Bytes.with_capacity(WIRE_BODY_CHUNK),
+        decoded: std.bytes.Bytes.new(),
+        next_sweep_ns: std.u64.MAX,
+        in_flight: 0u64,
+    }
+    for _ in 0..shard_conc {
+        s.conns.push(WireConn { rx: std.bytes.Bytes.new(), chunked: http.ChunkedDecoder.new() })
+    }
+    let poll = std.sys.Poll.open() catch { e => return Batch { why: "could not start: $e" } }
+    let events = Vec.with_capacity<std.sys.PollEvent>(256u64)
+    let idle: Vec<u64> = Vec.with_capacity<u64>(shard_conc)
+    for i in 0..shard_conc {
+        idle.push(shard_conc - 1u64 - i)
+    }
+    let cur: u64 = 0u64
+    let end: u64 = 0u64
+    let exhausted = false
+
+    while true {
+        while idle.len() > 0u64 && !exhausted {
+            if cur >= end {
+                cur = counter.fetch_add(claim, .Relaxed)
+                if cur >= n {
+                    exhausted = true
+                    break
+                }
+                end = std.num.min(cur + claim, n)
+            }
+            cur += 1u64
+            let idx = idle[idle.len() - 1u64]
+            idle.truncate(idle.len() - 1u64)
+            s.conns[idx].t0_ns = std.perf.now_ns()
+            s.conns[idx].retried = false
+            s.in_flight += 1u64
+            if s.conns[idx].fd >= 0i32 {
+                wire_start_request(mut s, mut poll, t, idx)
+            } else {
+                wire_open(mut s, mut poll, t, idx, 0u64)
+            }
+            // A request that failed on the spot leaves its connection free for the next one.
+            if s.conns[idx].phase == .Idle { idle.push(idx) }
+        }
+        if s.in_flight == 0u64 {
+            break
+        }
+        let now = std.perf.now_ns()
+        if now >= s.next_sweep_ns {
+            wire_sweep(mut s, mut poll, t, now)
+            idle.clear()
+            for i in 0..s.conns.len() {
+                if s.conns[i].phase == .Idle { idle.push(i) }
+            }
+            continue
+        }
+        let wait: Option<u64> = if s.next_sweep_ns == std.u64.MAX { .None } else { .Some(s.next_sweep_ns - now) }
+        events.clear()
+        let polled = try {
+            let _ = std.sys.Poll.wait(mut poll, mut events, wait)?
+            true
+        } catch {
+            e => {
+                if !e.is_interrupted() { note_failure(mut s.why, "stopped: $e") }
+                e.is_interrupted()
+            }
+        }
+        if !polled {
+            break
+        }
+        for ev in events {
+            let idx = ev.token.raw & 0xffffffffu64
+            let gen = (ev.token.raw >> 32u64).to_u32()
+            if idx >= s.conns.len() || s.conns[idx].gen != gen || s.conns[idx].fd < 0i32 {
+                continue
+            }
+            let was_idle = s.conns[idx].phase == .Idle
+            wire_on_event(mut s, mut poll, t, idx, ev)
+            if !was_idle && s.conns[idx].phase == .Idle { idle.push(idx) }
+        }
+    }
+    for conn in mut s.conns {
+        wire_close(mut conn, mut poll)
+    }
+    std.sys.Poll.close(mut poll) ?? ()
+    let WireShard { samples, why, .. } = move s
+    Batch { samples, why }
+}

@@ -11,7 +11,7 @@ allowed_hosts = ["api.github.com", "*.gitlab.com", "api.cloudflare.com", "api.ve
 denied_hosts = []
 # Optional allowed HTTP methods (empty = all standard HTTP methods)
 allowed_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
-# Restrict collection/history file access to explicit workspace directories
+# Folders the agent may open collection files from. Empty = only the folder the server starts in.
 workspace_roots = []
 
 [bench]
