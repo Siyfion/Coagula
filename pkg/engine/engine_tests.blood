@@ -142,25 +142,28 @@ test "parallel shape matches the serial walk, including its errors" {
 priv fn play(listener: std.os.Fd, replies: [str], stop: std.sync.Atomic<bool>) needs { std.sys.Net } {
     let turn: u64 = 0u64
     while !stop.load(.Acquire) {
-        try {
-            let conn = std.sys.Net.accept(listener)?
-            defer std.sys.Net.close_quiet(move conn)
-            if !stop.load(.Acquire) {
-                let head = std.bytes.Bytes.with_capacity(1024u64)
-                while !(head.to_str() ?? "").contains("\r\n\r\n") {
-                    if std.sys.Net.recv(conn, mut head)? == 0u64 {
-                        break
-                    }
-                }
-                let reply = replies[if turn < replies.len() { turn } else { replies.len() - 1u64 }]
-                turn += 1u64
-                std.sys.Net.send(conn, reply)?
-            }
-        } catch {
-            // The client may hang up first; the assertions judge what it saw.
-            std.sys.IoError { .. } => ()
+        let reply = replies[if turn < replies.len() { turn } else { replies.len() - 1u64 }]
+        turn += 1u64
+        // The client may hang up first; the assertions judge what it saw.
+        answer_once(listener, reply, stop) ?? ()
+    }
+}
+
+priv fn answer_once(listener: std.os.Fd, reply: str, stop: std.sync.Atomic<bool>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let conn = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move conn)
+    let head = std.bytes.Bytes.with_capacity(1024u64)
+    while !stop.load(.Acquire) && !(head.to_str() ?? "").contains("\r\n\r\n") {
+        if std.sys.Net.recv(conn, mut head)? == 0u64 {
+            return
         }
     }
+    std.sys.Net.send(conn, reply)?
+}
+
+priv fn knock(port: u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001u32), port)
+    std.sys.Net.close_quiet(std.sys.Net.connect(addr, .None)?)
 }
 
 /// Load-tests a server that plays `replies`, one connection at a time.
@@ -179,8 +182,7 @@ priv fn bench_against(replies: [str], n: u64) -> coagula.core.BenchReport needs 
         report = run_bench_sharded(req, n, 1u64)
         stop.store(true, .Release)
         // One last connection wakes the server so it sees `stop`.
-        let wake = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001u32), port)
-        try { std.sys.Net.close_quiet(std.sys.Net.connect(wake, .None)?) } catch { std.sys.IoError { .. } => () }
+        knock(port) ?? ()
         std.tasks.Task.join_ok(move server)
     }
     let _ = std.sync.Atomic.into_inner<bool>(move stop)
