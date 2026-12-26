@@ -5,6 +5,17 @@ Website: https://coagula.dev
 Repository: https://github.com/Siyfion/coagula
 License: MIT
 
+## Platforms
+macOS (Metal) first, then Windows (Direct3D 12), then Linux (Vulkan, not yet tested). Desktop shortcuts use Cmd on macOS and Ctrl on Windows/Linux.
+
+## Key Numbers (macOS arm64, Apple M4 Max, Release -O3, Same-Machine Benchmarks)
+- Single all-in-one binary: 10.27 MiB (xh + oha + jq combined: 18.49 MiB)
+- 20 MiB JSON (150,000 objects) `--shape`: 19.88 ms (979 MiB/s) — 9.2x faster than jq 1.8.2 (182.16 ms)
+- Single HTTP GET: 4.33 ms median (1.41x faster than xh 0.26.3 at 6.09 ms)
+- Sustained HTTP load (`-n 100000 -c 32`): 88,745 req/s, p50 0.275 ms (oha 1.17 is 1.70x faster at 151,226 req/s)
+- CLI startup (`--version`): 4.00 ms median (xh is 1.15x faster at 3.48 ms)
+- GPU Desktop Workbench RSS: 78.51 MiB
+
 ## Key Numbers (Windows x86-64, Release -O3, Same-Machine Benchmarks)
 - Single all-in-one binary: 10.84 MiB (CLI + Direct3D 12 GPU Desktop UI + Truecolor TUI + 13-tool MCP + Load Bench + Race Hunter + Workflow Engine + WAL SQLite)
 - 20 MiB JSON (150,000 objects) `--shape`: 22.91 ms (849.3 MiB/s) — 16.2x faster than C jq 1.8.2 (370.49 ms), 110.9x faster than PowerShell (2,540.12 ms)

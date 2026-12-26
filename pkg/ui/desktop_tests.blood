@@ -346,3 +346,35 @@ test "the worker answers jobs in order and stops when the window closes" {
         assert in_order == 3u64
     }
 }
+
+test "Cmd (Ctrl on Windows/Linux) shortcuts drive the workbench" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), sql.sqlite.Memory } {
+        let s = DesktopState.from_collection(coagula.core.Collection { name: "keys-test" })
+        let w = ui.Scene.open<DesktopMsg>(4096, 1320.0, 840.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { st, mut v => draw_desktop(st, mut v) })
+
+        // Blood reports the platform's primary modifier as `cmd` on every OS.
+        w.input_with(
+            mut s,
+            ui.Input.Key { key: .Char { ch: 107u32 }, mods: ui.Mods { cmd: true } },
+            { st, mut v => draw_desktop(st, mut v) },
+            { mut st, move msg, move cmds =>
+                on_desktop(mut st, move msg, mut cmds)
+                cmds
+            },
+        )
+        assert s.palette_open
+
+        w.input_with(
+            mut s,
+            ui.Input.Key { key: .Char { ch: 50u32 }, mods: ui.Mods { cmd: true } },
+            { st, mut v => draw_desktop(st, mut v) },
+            { mut st, move msg, move cmds =>
+                on_desktop(mut st, move msg, mut cmds)
+                cmds
+            },
+        )
+        assert s.active_tab == .Shape
+    }
+}

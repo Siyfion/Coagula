@@ -119,7 +119,7 @@
   const qsSnippets = {
     human: {
       raw: `coagula GET https://api.github.com/repos/anomalyco/blood --shape\ncoagula bench http://127.0.0.1:8787/v1/status -n 2000 -c 32\ncoagula ui collections/public_apis.coag.toml`,
-      html: `<span class="prompt">$</span> coagula GET https://api.github.com/repos/anomalyco/blood --shape  <span class="comment"># zero-DOM schema</span>\n<span class="prompt">$</span> coagula bench http://127.0.0.1:8787/v1/status -n 2000 -c 32       <span class="comment"># 174k req/s sharded load</span>\n<span class="prompt">$</span> coagula ui collections/public_apis.coag.toml                      <span class="comment"># launch native GPU UI</span>`
+      html: `<span class="prompt">$</span> coagula GET https://api.github.com/repos/anomalyco/blood --shape  <span class="comment"># zero-DOM schema</span>\n<span class="prompt">$</span> coagula bench http://127.0.0.1:8787/v1/status -n 2000 -c 32       <span class="comment"># sharded load test</span>\n<span class="prompt">$</span> coagula ui collections/public_apis.coag.toml                      <span class="comment"># launch native GPU UI</span>`
     },
     agent: {
       raw: `{\n  "mcpServers": {\n    "coagula": {\n      "command": "coagula",\n      "args": ["mcp", "--policy", "coagula-policy.toml"]\n    }\n  }\n}`,
@@ -148,11 +148,56 @@
   );
 
   // --- BAND 1: Interactive Benchmark Stage ---
-  const benchData = {
+  const macosBench = {
+    json: {
+      title: '20 MiB JSON (150,000 records) — typed schema extraction',
+      sub: 'lower is faster · end-to-end incl. process startup & file read',
+      note: 'Coagula walks raw [u8] bytes in a single pass (979 MiB/s) and peaks at 28.8 MiB RSS vs 200 MiB for jq.',
+      badge: '9.2× jq',
+      rows: [
+        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 11, val: '19.88 ms', sub: '979 MiB/s · 1.00×', winner: true },
+        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 100, val: '182.16 ms', sub: '9.2× slower' },
+      ]
+    },
+    load: {
+      title: 'Sustained HTTP load (100,000 requests · concurrency 32)',
+      sub: 'higher req/s is better · median of 5 interleaved rounds · same local server',
+      note: 'oha is 1.70× faster under sustained load on macOS. The Coagula bench ships in the same binary as everything else.',
+      badge: '89k/s',
+      rows: [
+        { name: 'oha 1.17.0', meta: 'Rust · Tokio / Hyper', pct: 100, val: '151,226 req/s', sub: 'p50 0.209 ms · 100k/100k ok' },
+        { name: 'coagula bench', meta: 'Blood · 8 sharded reactors', pct: 59, val: '88,745 req/s', sub: 'p50 0.275 ms · 100k/100k ok', winner: true },
+      ]
+    },
+    get: {
+      title: 'Single live local HTTP GET (31 interleaved rounds)',
+      sub: 'lower is faster · full process spawn + connect + response',
+      note: 'Routed through lightweight http.ClientFetch (no thread pool or reactor spin-up). 1.41× faster than Rust xh.',
+      badge: '4.33 ms',
+      rows: [
+        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 65, val: '4.33 ms', sub: 'min 4.06 ms · 1.41× vs xh', winner: true },
+        { name: 'xh 0.26.3', meta: 'Rust · HTTP CLI only', pct: 91, val: '6.09 ms', sub: 'min 5.84 ms' },
+        { name: 'curl 8.7.1', meta: 'C · macOS system build', pct: 100, val: '6.70 ms', sub: 'min 6.37 ms' },
+      ]
+    },
+    size: {
+      title: 'All-in-one binary footprint vs separate tools',
+      sub: 'smaller is better · release -O3 binaries on disk',
+      note: 'CLI + Metal GPU UI + TUI + 13-tool MCP + Bench + Race + Workflow + SQLite in 10.27 MiB (44% smaller than xh+oha+jq alone).',
+      badge: '10.3 MiB',
+      rows: [
+        { name: 'coagula', meta: 'GUI + TUI + CLI + MCP + Bench + SQLite', pct: 56, val: '10.27 MiB', sub: '44% smaller than CLI stack', winner: true },
+        { name: 'xh + oha + jq', meta: '3 separate Rust/C CLI tools (no GUI/MCP)', pct: 100, val: '18.49 MiB', sub: '1.80× larger · still no UI' },
+      ]
+    }
+  };
+
+  const windowsBench = {
     json: {
       title: '20 MiB JSON (150,000 records) — typed schema extraction',
       sub: 'lower is faster · end-to-end incl. process startup & file read',
       note: 'Coagula walks raw [u8] bytes in a single pass with zero DOM allocation (849.3 MiB/s).',
+      badge: '16.2× jq',
       rows: [
         { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 6, val: '22.91 ms', sub: '849.3 MiB/s · 1.00×', winner: true },
         { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 46, val: '370.49 ms', sub: '16.2× slower' },
@@ -163,6 +208,7 @@
       title: 'Concurrent HTTP load (2,000 requests · concurrency 32)',
       sub: 'higher req/s is better · 3 interleaved rounds · same local server',
       note: '8 lock-free sharded ClientReactorCore workers beat Rust oha on p50 (63 µs vs 94 µs) and throughput. Warm 10k sweep: 360,124 req/s.',
+      badge: '174k/s',
       rows: [
         { name: 'coagula bench', meta: 'Blood · 8 sharded reactors', pct: 100, val: '174,082 req/s', sub: 'p50 0.063 ms · 2000/2000 ok', winner: true },
         { name: 'oha 1.17.0', meta: 'Rust · Tokio / Hyper', pct: 99, val: '172,331 req/s', sub: 'p50 0.094 ms · 2000/2000 ok' },
@@ -173,6 +219,7 @@
       title: 'Single live local HTTP GET (15 interleaved rounds)',
       sub: 'lower is faster · full process spawn + connect + response',
       note: 'Routed through lightweight http.ClientFetch (no thread pool or reactor spin-up). 1.34× faster than Rust xh.',
+      badge: '8.12 ms',
       rows: [
         { name: 'curl 8.23.0', meta: 'C · dynamic OS DLLs', pct: 60, val: '6.59 ms', sub: 'min 6.32 ms' },
         { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 74, val: '8.12 ms', sub: 'min 7.89 ms · 1.34× vs xh', winner: true },
@@ -183,6 +230,7 @@
       title: 'All-in-one binary footprint vs separate tools',
       sub: 'smaller is better · release -O3 binaries on disk',
       note: 'Coagula packs CLI + Direct3D 12 GPU UI + TUI + 13-tool MCP + Bench + Race + Workflow + SQLite into 10.84 MiB (42% smaller than xh+oha+jq alone).',
+      badge: '10.8 MiB',
       rows: [
         { name: 'coagula.exe', meta: 'GUI + TUI + CLI + MCP + Bench + SQLite', pct: 28, val: '10.84 MiB', sub: '42% smaller than CLI stack', winner: true },
         { name: 'xh + oha + jq', meta: '3 separate Rust/C CLI tools (no GUI/MCP)', pct: 48, val: '18.70 MiB', sub: '1.73× larger · still no UI' },
@@ -191,8 +239,19 @@
     }
   };
 
+  const benchByOs = {
+    macos: { data: macosBench, repro: 'python3 bench/compare_rivals.py' },
+    windows: { data: windowsBench, repro: 'powershell -File bench\\compare_rivals.ps1' }
+  };
+  let benchOs = 'macos';
+  let benchKey = 'json';
+
   function renderBench(key) {
-    const d = benchData[key];
+    benchKey = key;
+    const { data, repro } = benchByOs[benchOs];
+    const d = data[key];
+    document.getElementById('bench-repro').textContent = repro;
+    document.querySelectorAll('[data-badge]').forEach((el) => { el.textContent = data[el.dataset.badge].badge; });
     document.getElementById('bench-title').textContent = d.title;
     document.getElementById('bench-sub').textContent = d.sub;
     document.getElementById('bench-note').textContent = d.note;
@@ -228,11 +287,20 @@
     });
   });
 
+  document.querySelectorAll('[data-bench-os]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      tick(540);
+      benchOs = btn.dataset.benchOs;
+      document.querySelectorAll('[data-bench-os]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderBench(benchKey);
+    });
+  });
+
   // --- BAND 2: Zero-DOM JSON Stage ---
   const shapeViews = {
     shape: {
       title: 'coagula shape payload-20mb.json',
-      sub: '312 bytes · scanned 19.46 MiB in 22.91 ms (849.3 MiB/s)',
+      sub: '312 bytes · scanned 19.46 MiB in 19.88 ms (979 MiB/s)',
       html: [
         `<span class="source-row"><span class="tk-m">{</span><span class="source-note">single-pass byte scanner · 0 DOM allocations</span></span>`,
         `<span class="source-row">  <span class="tk-k">"service"</span>: <span class="tk-s">str ("coagula-bench")</span></span>`,
@@ -293,9 +361,15 @@
   const uiWin = document.getElementById('ui-window');
   const uiChromeTitle = document.getElementById('ui-chrome-title');
   const osTitles = {
-    windows: 'COAGULA — Blood API Workbench (Direct3D 12)',
     macos: 'COAGULA — Blood API Workbench (Metal)',
+    windows: 'COAGULA — Blood API Workbench (Direct3D 12)',
     linux: 'COAGULA — Blood API Workbench (Vulkan)'
+  };
+  const windowsShot = { src: './workbench-preview.png', rss: '98.96 MiB RSS', note: 'actual live capture · 2002×1316 DPI-aware' };
+  const osShots = {
+    macos: { src: './workbench-macos.png', rss: '78.51 MiB RSS', note: 'actual live capture · macOS 26 · Apple M4 Max' },
+    windows: windowsShot,
+    linux: { ...windowsShot, note: 'Windows capture shown · Linux capture pending' }
   };
   document.querySelectorAll('[data-os]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -304,6 +378,10 @@
       document.querySelectorAll('[data-os]').forEach((b) => b.classList.toggle('active', b === btn));
       uiWin.dataset.os = os;
       uiChromeTitle.textContent = osTitles[os];
+      document.getElementById('ui-shot').src = osShots[os].src;
+      document.getElementById('ui-rss').textContent = osShots[os].rss;
+      document.getElementById('ui-capture-note').textContent = osShots[os].note;
+      document.querySelectorAll('[data-mod]').forEach((el) => { el.textContent = os === 'macos' ? '⌘' : 'Ctrl+'; });
     });
   });
 
@@ -312,24 +390,28 @@
 
   function renderConc(mode) {
     if (mode === 'bench') {
+      // One real macOS (M4 Max) run.
       const buckets = [
-        { lbl: '<= 45.0 µs', pct: 24, n: 268 },
-        { lbl: '<= 68.0 µs', pct: 100, n: 1124 },
-        { lbl: '<= 112 µs', pct: 41, n: 458 },
-        { lbl: '<= 240 µs', pct: 9, n: 102 },
-        { lbl: '<= 620 µs', pct: 3, n: 31 },
-        { lbl: '>  3.81 ms', pct: 2, n: 17, tail: true },
+        { lbl: '<= 146 µs', pct: 1, n: 122 },
+        { lbl: '<= 244 µs', pct: 84, n: 33317 },
+        { lbl: '<= 341 µs', pct: 100, n: 39895 },
+        { lbl: '<= 439 µs', pct: 34, n: 13449 },
+        { lbl: '<= 537 µs', pct: 29, n: 11433 },
+        { lbl: '<= 635 µs', pct: 1, n: 545 },
+        { lbl: '<= 732 µs', pct: 1, n: 75 },
+        { lbl: '<= 830 µs', pct: 1, n: 164 },
+        { lbl: '>  830 µs', pct: 3, n: 1000, tail: true },
       ];
       concStage.innerHTML = `
         <div class="stage-head">
-          <span class="stage-title">coagula bench http://127.0.0.1:19888/ping -n 2000 -c 32</span>
+          <span class="stage-title">coagula bench http://127.0.0.1:19888/v1/status -n 100000 -c 32</span>
           <button type="button" class="action-btn" id="rerun-bench">re-run animation</button>
         </div>
         <div class="kpi-strip">
-          <div class="kpi-box"><small>throughput</small><strong class="red">174,082 req/s</strong></div>
-          <div class="kpi-box"><small>p50 median</small><strong>0.063 ms</strong></div>
-          <div class="kpi-box"><small>p99 tail</small><strong class="red">3.808 ms</strong></div>
-          <div class="kpi-box"><small>2xx / total</small><strong class="ok">2000 / 2000</strong></div>
+          <div class="kpi-box"><small>throughput</small><strong class="red">85,778 req/s</strong></div>
+          <div class="kpi-box"><small>p50 median</small><strong>0.272 ms</strong></div>
+          <div class="kpi-box"><small>p99 tail</small><strong class="red">0.830 ms</strong></div>
+          <div class="kpi-box"><small>2xx / total</small><strong class="ok">100k / 100k</strong></div>
         </div>
         <div class="stage-sub" style="margin-bottom:10px">p99-capped latency histogram (8 sharded lock-free ClientReactorCore workers)</div>
         ${buckets.map((b) => `

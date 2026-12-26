@@ -4,26 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Coagula — an unreasonably fast API workbench for humans and agents</title>
-  <meta name="description" content="10.8 MiB native Blood API workbench, sharded 174k req/s load tester, barrier race hunter, 849 MiB/s zero-DOM JSON scanner, GPU desktop UI, and 13-tool policy-enforced MCP server.">
+  <meta name="description" content="10.3 MiB native Blood API workbench, sharded load tester, barrier race hunter, 979 MiB/s zero-DOM JSON scanner, GPU desktop UI, and 13-tool policy-enforced MCP server.">
   <meta name="theme-color" content="#090909">
   <link rel="canonical" href="https://coagula.dev/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Coagula">
   <meta property="og:url" content="https://coagula.dev/">
   <meta property="og:title" content="Coagula — an unreasonably fast API workbench for humans and agents">
-  <meta property="og:description" content="10.8 MiB native Blood binary. 16.2× faster than C jq (849 MiB/s), 174k req/s load bench beating Rust oha, native GPU UI, and 13-tool policy-enforced MCP server.">
-  <meta property="og:image" content="https://coagula.dev/workbench-preview.png">
+  <meta property="og:description" content="10.3 MiB native Blood binary. 9.2× faster than C jq (979 MiB/s), built-in load bench, native GPU UI, and 13-tool policy-enforced MCP server.">
+  <meta property="og:image" content="https://coagula.dev/workbench-macos.png">
   <meta property="og:image:alt" content="Coagula Native GPU API Workbench">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Coagula — Native Blood API Workbench & MCP Server">
-  <meta name="twitter:description" content="10.8 MiB native binary. Zero Electron. 16.2× faster than jq, 174k req/s built-in load bench, GPU UI, and 13 MCP tools.">
-  <meta name="twitter:image" content="https://coagula.dev/workbench-preview.png">
+  <meta name="twitter:description" content="10.3 MiB native binary. Zero Electron. 9.2× faster than jq, built-in load bench, GPU UI, and 13 MCP tools.">
+  <meta name="twitter:image" content="https://coagula.dev/workbench-macos.png">
   <link rel="alternate" type="text/plain" href="https://coagula.dev/llms.txt">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Anton&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=2">
+  <link rel="stylesheet" href="./styles.css?v=3">
 </head>
 <body>
   <div class="bs-grain" aria-hidden="true"></div>
@@ -89,9 +89,9 @@
       <p class="hero-manifesto">
         an <mark class="ink-stamp">UNREASONABLY FAST</mark> api workbench for
         <mark class="ink-stamp v2">HUMANS</mark> and <mark class="ink-stamp v3">AGENTS</mark>.
-        <mark class="ink-stamp v4">10.8 MB</mark> native binary.
-        <mark class="ink-stamp">174K REQ/S</mark> sharded bench,
-        <mark class="ink-stamp v2">849 MB/S</mark> zero-dom json &amp;
+        <mark class="ink-stamp v4">10.3 MB</mark> native binary.
+        <mark class="ink-stamp">89K REQ/S</mark> sharded bench,
+        <mark class="ink-stamp v2">979 MB/S</mark> zero-dom json &amp;
         <mark class="ink-stamp v3">13 MCP TOOLS</mark>.
       </p>
 
@@ -113,20 +113,20 @@
 
       <div class="hero-metrics">
         <div class="hm-item">
-          <span class="hm-val red">16.2×</span>
+          <span class="hm-val red">9.2×</span>
           <span class="hm-lbl">faster than C jq on 20 MiB JSON</span>
         </div>
         <div class="hm-item">
-          <span class="hm-val red">174,082</span>
-          <span class="hm-lbl">req/s built-in bench (beats Rust oha)</span>
+          <span class="hm-val red">1.41×</span>
+          <span class="hm-lbl">faster than xh on a single HTTP GET</span>
         </div>
         <div class="hm-item">
-          <span class="hm-val">10.84 MiB</span>
-          <span class="hm-lbl">CLI + D3D12 GUI + TUI + MCP + SQLite</span>
+          <span class="hm-val">10.27 MiB</span>
+          <span class="hm-lbl">CLI + Metal GUI + TUI + MCP + SQLite</span>
         </div>
         <div class="hm-item">
-          <span class="hm-val">6.95 ms</span>
-          <span class="hm-lbl">cold startup (1.19× faster than xh)</span>
+          <span class="hm-val">4.00 ms</span>
+          <span class="hm-lbl">cli startup on an apple m4 max</span>
         </div>
       </div>
     </div>
@@ -140,29 +140,35 @@
           <span class="rail-kicker">01 // measured on real metal</span>
           <h2>stupidly fast</h2>
           <p>
-            every number below was measured interleaved on the same Windows x86-64 machine against release builds of <strong>Rust oha</strong>, <strong>Rust xh</strong>, <strong>C jq</strong>, and <strong>C curl</strong>. no synthetic hand-waving.
+            numbers are grouped by platform; within each, everything was measured interleaved on one machine against release builds of <strong>Rust oha</strong>, <strong>Rust xh</strong>, <strong>C jq</strong>, and <strong>C curl</strong>. no synthetic hand-waving.
           </p>
           <div class="rail-pills" id="bench-tabs">
             <button type="button" class="rail-pill active" data-bench="json">
               <span>20 MiB JSON shape</span>
-              <span class="badge">16.2× jq</span>
+              <span class="badge" data-badge="json">9.2× jq</span>
             </button>
             <button type="button" class="rail-pill" data-bench="load">
               <span>concurrent load bench</span>
-              <span class="badge">174k/s</span>
+              <span class="badge" data-badge="load">89k/s</span>
             </button>
             <button type="button" class="rail-pill" data-bench="get">
               <span>single HTTP GET</span>
-              <span class="badge">8.12 ms</span>
+              <span class="badge" data-badge="get">4.33 ms</span>
             </button>
             <button type="button" class="rail-pill" data-bench="size">
               <span>binary footprint</span>
-              <span class="badge">10.8 MiB</span>
+              <span class="badge" data-badge="size">10.3 MiB</span>
             </button>
           </div>
         </div>
 
         <div class="bs-stage">
+          <div class="os-switcher">
+            <div class="qs-tabs" id="bench-os-tabs">
+              <button type="button" class="tab-btn active" data-bench-os="macos">macOS · M4 Max</button>
+              <button type="button" class="tab-btn" data-bench-os="windows">Windows x86-64</button>
+            </div>
+          </div>
           <div class="stage-card">
             <div class="stage-head">
               <span class="stage-title" id="bench-title"></span>
@@ -171,7 +177,7 @@
             <div class="bench-list" id="bench-list"></div>
             <div class="bench-footnote">
               <span id="bench-note"></span>
-              <span>reproduce: <code>powershell -File bench\compare_rivals.ps1</code></span>
+              <span>reproduce: <code id="bench-repro"></code></span>
             </div>
           </div>
         </div>
@@ -185,7 +191,7 @@
           <span class="rail-kicker">02 // zero-dom cursor</span>
           <h2>20 mb → 312 bytes</h2>
           <p>
-            a 20 megabyte response stalls electron clients and detonates an agent's context window. coagula scans raw UTF-8 bytes in a single pass at <strong>849 MiB/s</strong> — sampling 8 array items to detect optional (<code>?</code>) and nullable (<code>| null</code>) fields.
+            a 20 megabyte response stalls electron clients and detonates an agent's context window. coagula scans raw UTF-8 bytes in a single pass at <strong>979 MiB/s</strong> — sampling 8 array items to detect optional (<code>?</code>) and nullable (<code>| null</code>) fields.
           </p>
           <div class="rail-pills" id="shape-tabs">
             <button type="button" class="rail-pill active" data-shape="shape">
@@ -219,10 +225,10 @@
     <section id="ui" class="bs-band">
       <div class="bs-band-inner">
         <div class="bs-rail">
-          <span class="rail-kicker">03 // d3d12 · metal · vulkan</span>
+          <span class="rail-kicker">03 // metal · d3d12 · vulkan</span>
           <h2>native gpu ui</h2>
           <p>
-            not a webview. not electron. rendered directly on your GPU with blood's native <code>pkg/ui</code>, flush obsidian hairlines, mutation-driven frame caches, and <strong>98.96 MiB RSS</strong>.
+            not a webview. not electron. rendered directly on your GPU with blood's native <code>pkg/ui</code>, flush obsidian hairlines, mutation-driven frame caches, and <strong>78.51 MiB RSS</strong>.
           </p>
           <p>
             need to stay in ssh or tmux? run <code>coagula tui</code> for the matching truecolor terminal workbench.
@@ -232,33 +238,33 @@
         <div class="bs-stage">
           <div class="os-switcher">
             <div class="qs-tabs" id="os-tabs">
-              <button type="button" class="tab-btn active" data-os="windows">Windows D3D12</button>
-              <button type="button" class="tab-btn" data-os="macos">macOS Metal</button>
+              <button type="button" class="tab-btn active" data-os="macos">macOS Metal</button>
+              <button type="button" class="tab-btn" data-os="windows">Windows D3D12</button>
               <button type="button" class="tab-btn" data-os="linux">Linux Vulkan</button>
             </div>
-            <span class="stage-sub">actual live capture · 2002×1316 DPI-aware</span>
+            <span class="stage-sub" id="ui-capture-note">actual live capture · macOS 26 · Apple M4 Max</span>
           </div>
 
-          <div class="ui-window" id="ui-window" data-os="windows">
+          <div class="ui-window" id="ui-window" data-os="macos">
             <div class="ui-chrome">
               <div class="traffic-lights">
                 <span class="tl r"></span><span class="tl y"></span><span class="tl g"></span>
               </div>
-              <span id="ui-chrome-title">COAGULA — Blood API Workbench (Direct3D 12)</span>
-              <span>98.96 MiB RSS</span>
+              <span id="ui-chrome-title">COAGULA — Blood API Workbench (Metal)</span>
+              <span id="ui-rss">78.51 MiB RSS</span>
             </div>
             <div class="ui-img-wrap">
-              <img src="./workbench-preview.png" alt="Coagula Native GPU Desktop Workbench running public_apis.coag.toml with GitHub, GitLab, Cloudflare, and Vercel endpoints">
+              <img id="ui-shot" src="./workbench-macos.png" alt="Coagula Native GPU Desktop Workbench running public_apis.coag.toml with GitHub, GitLab, Cloudflare, and Vercel endpoints">
             </div>
           </div>
 
           <div class="ui-features">
             <div class="ui-feat">
-              <strong>Ctrl+K Palette</strong>
+              <strong><span data-mod>⌘</span>K Palette</strong>
               <span>Fuzzy jump to any endpoint or action in one keystroke.</span>
             </div>
             <div class="ui-feat">
-              <strong>Safe Ctrl+S Save</strong>
+              <strong>Safe <span data-mod>⌘</span>S Save</strong>
               <span>Writes <code>.coag.toml</code> preserving <code>env:VAR</code> references.</span>
             </div>
             <div class="ui-feat">
@@ -281,12 +287,12 @@
           <span class="rail-kicker">04 // structured concurrency</span>
           <h2>bench, race &amp; diff</h2>
           <p>
-            8 lock-free sharded <code>ClientReactorCore</code> event loops push <strong>174k–360k req/s</strong>. <code>std.sync.Barrier</code> synchronizes bursts to expose double-spend &amp; idempotency bugs. <code>all { }</code> diffs staging against prod in parallel.
+            8 lock-free sharded <code>ClientReactorCore</code> event loops push <strong>89k req/s</strong> on an M4 Max and <strong>174k req/s</strong> on our Windows box. <code>std.sync.Barrier</code> synchronizes bursts to expose double-spend &amp; idempotency bugs. <code>all { }</code> diffs staging against prod in parallel.
           </p>
           <div class="rail-pills" id="conc-tabs">
             <button type="button" class="rail-pill active" data-conc="bench">
               <span>coagula bench</span>
-              <span class="badge">174k/s</span>
+              <span class="badge">sharded</span>
             </button>
             <button type="button" class="rail-pill" data-conc="race">
               <span>coagula race</span>
@@ -439,6 +445,6 @@
     </div>
   </footer>
 
-  <script src="./app.js"></script>
+  <script src="./app.js?v=4"></script>
 </body>
 </html>
