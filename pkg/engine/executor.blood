@@ -109,6 +109,8 @@ pub fn to_client_request(spec: coagula.core.RequestSpec) -> http.ClientRequest f
         headers,
         body,
         timeout,
+        // The same limit compressed responses have once unpacked.
+        max_response_bytes: http.MAX_REPLY_BODY,
     }
 }
 
