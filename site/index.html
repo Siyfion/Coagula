@@ -23,7 +23,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Anton&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=3">
+  <link rel="stylesheet" href="./styles.css?v=4">
 </head>
 <body>
   <div class="bs-grain" aria-hidden="true"></div>
@@ -56,6 +56,8 @@
 
   <!-- Minimal top-right corner bar -->
   <nav class="bs-corner" aria-label="Quick links">
+    <a href="#film">film</a>
+    <span class="dot-sep">·</span>
     <a href="#fast">benchmarks</a>
     <span class="dot-sep">·</span>
     <a href="#agent">mcp</a>
@@ -133,6 +135,38 @@
   </header>
 
   <main>
+    <!-- BAND 00: LAUNCH FILM -->
+    <section id="film" class="bs-band">
+      <div class="bs-band-inner">
+        <div class="bs-rail">
+          <span class="rail-kicker">00 // launch film</span>
+          <h2>watch coagula</h2>
+          <p>
+            68 seconds, 1080p60 — authored 100% in <a href="https://github.com/anomalyco/bloodshot" target="_blank" rel="noopener" class="inline-link">Bloodshot</a> (Blood's code-first film studio) with native ink-water, caustic drop, optical laser, and real M4 Max &amp; i9-14900K numbers.
+          </p>
+          <p>
+            turn sound on for the drop. source film: <a href="https://github.com/Siyfion/coagula/blob/main/video/coagula_launch.blood" target="_blank" rel="noopener" class="inline-link"><code>video/coagula_launch.blood</code></a>.
+          </p>
+        </div>
+
+        <div class="bs-stage">
+          <div class="film-shell">
+            <div class="film-chrome">
+              <span class="film-dot" aria-hidden="true"></span>
+              <span class="film-title">COAGULA — LAUNCH FILM (BLOODSHOT · 1080P60)</span>
+              <span class="film-meta">01:08 · SOUND ON</span>
+            </div>
+            <div class="film-wrap">
+              <video class="film-video" controls playsinline preload="metadata" poster="./launch-poster.jpg">
+                <source src="./coagula-launch.mp4" type="video/mp4">
+                Your browser does not support HTML5 video. <a href="./coagula-launch.mp4">Download the launch MP4</a>.
+              </video>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- BAND 1: BENCHMARKS -->
     <section id="fast" class="bs-band">
       <div class="bs-band-inner">
