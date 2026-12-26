@@ -283,7 +283,7 @@ priv fn execute_raw(
 pub fn execute_request(spec: coagula.core.RequestSpec) -> coagula.core.ResponseData needs { http.Client } fails { Error } {
     let implicit_secrets = coagula.core.extract_request_secrets(spec)
     let raw = execute_raw(spec, .None, implicit_secrets.view_of())?
-    coagula.core.scrub_response(raw, implicit_secrets.view_of())
+    coagula.core.scrub_response(move raw, implicit_secrets.view_of())
 }
 
 @derive(Eq, Show)
@@ -312,7 +312,7 @@ priv fn run_resolved(
     let raw_resp = execute_raw(resolved.spec, egress, secrets)?
     ExecutionOutcome {
         scrubbed_request: coagula.core.scrub_request(resolved.spec, secrets),
-        response: coagula.core.scrub_response(raw_resp, secrets),
+        response: coagula.core.scrub_response(move raw_resp, secrets),
         secrets_used: resolved.secrets_used.clone(),
         missing_vars: resolved.missing_vars.clone(),
     }

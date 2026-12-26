@@ -394,7 +394,7 @@ pub fn extract_request_secrets(req: RequestSpec) -> Vec<str> {
 
 /// Scrubs response headers and UTF-8 body bytes BEFORE `--shape`, `--extract`,
 /// truncation, UI display, or SQLite persistence can see raw tokens.
-pub fn scrub_response(resp: ResponseData, secrets: [str]) -> ResponseData {
+pub fn scrub_response(move resp: ResponseData, secrets: [str]) -> ResponseData {
     let needles = build_needles(secrets)
     let nv = needles.view_of()
     let safe_headers: Vec<Header> = Vec.with_capacity<Header>(resp.headers.len())
@@ -407,24 +407,23 @@ pub fn scrub_response(resp: ResponseData, secrets: [str]) -> ResponseData {
         safe_headers.push(Header { name: h.name.clone(), value: val, enabled: h.enabled })
     }
 
-    let body_view = resp.body.view_of()
-    let safe_body: Vec<u8> = if !resp.is_binary && any_needle_in_bytes(body_view, nv) {
+    let safe_url = redact_with_needles(resp.url, nv)
+    let ResponseData { status, status_text, body, timing, is_binary, .. } = move resp
+    // The body is large and almost always clean: move it through, copy only to rewrite it.
+    if !is_binary && any_needle_in_bytes(body.view_of(), nv) {
         // Not binary, so the body is valid UTF-8.
-        std.bytes.of_str(redact_with_needles(std.text.from_utf8_slice(body_view) ?? "", nv))
-    } else {
-        resp.body.clone()
+        body = std.bytes.of_str(redact_with_needles(std.text.from_utf8_slice(body.view_of()) ?? "", nv))
     }
 
-    let safe_size = safe_body.len()
     ResponseData {
-        status: resp.status,
-        status_text: resp.status_text.clone(),
+        status,
+        status_text,
         headers: safe_headers,
-        body: safe_body,
-        timing: resp.timing,
-        size_bytes: safe_size,
-        url: redact_with_needles(resp.url, nv),
-        is_binary: resp.is_binary,
+        size_bytes: body.len(),
+        body,
+        timing,
+        url: safe_url,
+        is_binary,
     }
 }
 

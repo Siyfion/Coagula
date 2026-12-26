@@ -1,0 +1,89 @@
+namespace coagula.engine
+
+/// Elements walked before a long array is split, so short arrays never pay for tasks.
+priv const SHAPE_SERIAL_BYTES: u64 = 262144u64
+/// Unwalked input below this is not worth splitting.
+priv const SHAPE_SPLIT_BYTES: u64 = 2097152u64
+
+/// The first element boundary at or after `from` that opens like the element at `first`, else `limit`.
+/// A guess only: [[walk_split]] discards it unless the walk before it ends exactly there.
+priv fn guess_element(bytes: [u8], first: u64, from: u64, limit: u64) -> u64 {
+    let n = bytes.len()
+    // The opening brace and first key, for example `{"id"`.
+    let key_from = std.num.min(first + 2u64, n)
+    let key_end = std.bytes.find_byte(bytes, key_from, n, 34u8)
+    let lead = std.num.min(key_end + 1u64, n) - first
+    if lead > 256u64 || bytes[first] != 123u8 {
+        return limit
+    }
+    let at = from
+    while at < limit {
+        at = std.bytes.find_byte(bytes, at, limit, 123u8)
+        if at >= limit || n - at < lead {
+            return limit
+        }
+        if std.bytes.eq(bytes[at..at + lead], bytes[first..first + lead]) {
+            let b = at
+            while b > from && bytes[b - 1u64] <= 32u8 { b -= 1u64 }
+            if b > from && bytes[b - 1u64] == 44u8 {
+                return at
+            }
+        }
+        at += 1u64
+    }
+    limit
+}
+
+/// Walks an array tail on every worker. Each lane validates from a guessed boundary up to the next
+/// lane's; a lane counts only if the validated walk before it stopped exactly at its start, and any
+/// gap is walked serially, so the answer is always the serial one.
+priv fn walk_split(bytes: [u8], from: u64, depth: u64) -> coagula.core.ArrayTail needs { std.tasks.Tasks } {
+    let lead = coagula.core.walk_array_tail(bytes, from, depth, from + SHAPE_SERIAL_BYTES)
+    let n = bytes.len()
+    if lead.closed || !lead.ok || n - lead.at < SHAPE_SPLIT_BYTES {
+        if lead.closed || !lead.ok { return lead }
+        let rest = coagula.core.walk_array_tail(bytes, lead.at, depth, std.u64.MAX)
+        return coagula.core.ArrayTail { at: rest.at, count: lead.count + rest.count, closed: rest.closed, ok: rest.ok }
+    }
+    let lanes = std.num.clamp(std.tasks.Tasks.width(), 1u64, 12u64)
+    let span = (n - lead.at) / lanes
+    let starts: Vec<u64> = [lead.at]
+    for i in 1..lanes {
+        let lo = lead.at + span * i
+        starts.push(guess_element(bytes, lead.at, lo, std.num.min(lo + span, n)))
+    }
+    starts.push(std.u64.MAX)
+    let walked = std.tasks.for_n_bounded<coagula.core.ArrayTail>(lanes, lanes) { i =>
+        coagula.core.walk_array_tail(bytes, starts[i], depth, starts[i + 1u64])
+    }
+    let at = lead.at
+    let count = lead.count
+    for i in 0..lanes {
+        // Catch up when this lane's guess was not a real boundary of this array.
+        if at < starts[i] {
+            let gap = coagula.core.walk_array_tail(bytes, at, depth, starts[i])
+            at = gap.at
+            count += gap.count
+            if gap.closed || !gap.ok {
+                return coagula.core.ArrayTail { at, count, closed: gap.closed, ok: gap.ok }
+            }
+        }
+        if at == starts[i] {
+            at = walked[i].at
+            count += walked[i].count
+            if walked[i].closed || !walked[i].ok {
+                return coagula.core.ArrayTail { at, count, closed: walked[i].closed, ok: walked[i].ok }
+            }
+        }
+    }
+    let rest = coagula.core.walk_array_tail(bytes, at, depth, std.u64.MAX)
+    coagula.core.ArrayTail { at: rest.at, count: count + rest.count, closed: rest.closed, ok: rest.ok }
+}
+
+/// [[coagula.core.extract_json_shape]] with long arrays validated on every core. Same output.
+pub fn extract_json_shape_parallel(
+    bytes: [u8],
+    options: coagula.core.ShapeOptions,
+) -> str needs { std.tasks.Tasks } fails { std.json.Bad } {
+    coagula.core.extract_json_shape_with(bytes, options, |from: u64, depth: u64| -> coagula.core.ArrayTail { walk_split(bytes, from, depth) })?
+}

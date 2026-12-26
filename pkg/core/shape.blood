@@ -30,12 +30,75 @@ priv fn fail_bad_json() fails { std.json.Bad } {
 /// `sample_array_elems` items in arrays to detect optional (`?`) and nullable (`| null`)
 /// fields on sparse real-world APIs.
 pub fn extract_json_shape(bytes: [u8], options: ShapeOptions = ShapeOptions {}) -> str fails { std.json.Bad } {
+    extract_json_shape_with(bytes, options, |from: u64, depth: u64| -> ArrayTail { walk_array_tail(bytes, from, depth, std.u64.MAX) })?
+}
+
+/// Where a walk over array elements stopped, and how many whole elements it validated.
+/// `closed` means `at` is just past the array's `]`; otherwise `at` starts another element, which is
+/// the malformed one when `ok` is false.
+@derive(Copy, Eq, Show)
+pub struct ArrayTail {
+    pub at: u64,
+    pub count: u64,
+    pub closed: bool,
+    pub ok: bool = true,
+}
+
+/// Validates and counts array elements from the element start `from` until the array closes or an
+/// element would begin at or past `until`.
+pub fn walk_array_tail(bytes: [u8], from: u64, depth: u64, until: u64) -> ArrayTail {
+    let at = from
+    let start = from
+    let count: u64 = 0u64
+    let closed = false
+    try {
+        while at < until && !closed {
+            start = at
+            std.json.skip_value_at(bytes, mut at, depth)?
+            count += 1u64
+            closed = next_element(bytes, mut at)?
+        }
+    } catch { std.json.Bad { .. } => return ArrayTail { at: start, count, closed: false, ok: false } }
+    ArrayTail { at, count, closed }
+}
+
+/// Steps over the separator after an array element; true when it was the closing `]`.
+@inline
+priv fn next_element(bytes: [u8], mut at: u64) -> bool fails { std.json.Bad } {
+    let n = bytes.len()
+    if at < n && bytes[at] <= 32u8 {
+        at = std.json.skip_ws(bytes, at)
+    }
+    if at >= n {
+        fail_bad_json()?
+    }
+    let ch = bytes[at]
+    at += 1u64
+    if ch == 93u8 {
+        return true
+    }
+    if ch != 44u8 {
+        fail_bad_json()?
+    }
+    if at < n && bytes[at] <= 32u8 {
+        at = std.json.skip_ws(bytes, at)
+    }
+    false
+}
+
+/// [[extract_json_shape]] with the walk over a long array's unsampled elements supplied by the
+/// caller, so a host with worker threads can split it. `tail` gets an element start and its depth.
+pub fn extract_json_shape_with(
+    bytes: [u8],
+    options: ShapeOptions,
+    tail: (u64, u64) -> ArrayTail,
+) -> str fails { std.json.Bad } {
     let out = std.bytes.Bytes.with_capacity(256u64)
     let at = std.json.skip_ws(bytes, 0u64)
     if at >= bytes.len() {
         fail_bad_json()?
     }
-    write_shape_at(bytes, mut at, 0u64, options, mut out)?
+    write_shape_at(bytes, mut at, 0u64, options, tail, mut out)?
     let text = out.into_str() ?? ""
     if options.max_output_bytes > 0u64 && text.len() > options.max_output_bytes {
         let tb: [u8] = text
@@ -89,9 +152,9 @@ priv fn key_matches_raw(key: str, raw: [u8]) -> bool {
     std.bytes.eq(kb, raw)
 }
 
-priv fn shape_to_str_at(bytes: [u8], mut at: u64, depth: u64, options: ShapeOptions) -> str fails { std.json.Bad } {
+priv fn shape_to_str_at(bytes: [u8], mut at: u64, depth: u64, options: ShapeOptions, tail: (u64, u64) -> ArrayTail) -> str fails { std.json.Bad } {
     let tmp = std.bytes.Bytes.with_capacity(64u64)
-    write_shape_at(bytes, mut at, depth, options, mut tmp)?
+    write_shape_at(bytes, mut at, depth, options, tail, mut tmp)?
     tmp.into_str() ?? ""
 }
 
@@ -121,6 +184,7 @@ priv fn write_merged_array_objects(
     mut at: u64,
     depth: u64,
     options: ShapeOptions,
+    tail: (u64, u64) -> ArrayTail,
     mut out: std.bytes.Bytes,
 ) fails { std.json.Bad } {
     let n = bytes.len()
@@ -152,7 +216,7 @@ priv fn write_merged_array_objects(
                                     std.json.skip_value_at(bytes, mut at, depth + 2u64)?
                                 } else {
                                     if !mf.saw_non_null {
-                                        mf.sample_shape = shape_to_str_at(bytes, mut at, depth + 2u64, options)?
+                                        mf.sample_shape = shape_to_str_at(bytes, mut at, depth + 2u64, options, tail)?
                                     } else {
                                         std.json.skip_value_at(bytes, mut at, depth + 2u64)?
                                     }
@@ -169,7 +233,7 @@ priv fn write_merged_array_objects(
                                     std.json.skip_value_at(bytes, mut at, depth + 2u64)?
                                     "null"
                                 } else {
-                                    shape_to_str_at(bytes, mut at, depth + 2u64, options)?
+                                    shape_to_str_at(bytes, mut at, depth + 2u64, options, tail)?
                                 }
                                 fields.push(MergedField {
                                     key: unquote_key_raw(key_raw),
@@ -224,29 +288,14 @@ priv fn write_merged_array_objects(
             at = std.json.skip_ws(bytes, at)
         }
         if total_elems >= max_sample {
-            // Dedicated tight loop for remaining elements (no per-element branch on max_sample)
-            while true {
+            let rest = tail(at, depth + 1u64)
+            at = rest.at
+            if !rest.closed {
+                // Walk the bad element again to raise its own error.
                 std.json.skip_value_at(bytes, mut at, depth + 1u64)?
-                total_elems += 1u64
-                if at < n && bytes[at] <= 32u8 {
-                    at = std.json.skip_ws(bytes, at)
-                }
-                if at >= n {
-                    fail_bad_json()?
-                }
-                let ch2 = bytes[at]
-                if ch2 == 93u8 {
-                    at += 1u64
-                    break
-                }
-                if ch2 != 44u8 {
-                    fail_bad_json()?
-                }
-                at += 1u64
-                if at < n && bytes[at] <= 32u8 {
-                    at = std.json.skip_ws(bytes, at)
-                }
+                fail_bad_json()?
             }
+            total_elems += rest.count
             break
         }
     }
@@ -295,6 +344,7 @@ priv fn write_shape_at(
     mut at: u64,
     depth: u64,
     options: ShapeOptions,
+    tail: (u64, u64) -> ArrayTail,
     mut out: std.bytes.Bytes,
 ) fails { std.json.Bad } {
     let n = bytes.len()
@@ -346,10 +396,10 @@ priv fn write_shape_at(
             return
         }
         if bytes[at] == 123u8 && options.sample_array_elems > 1u64 && depth + 1u64 < options.max_depth {
-            write_merged_array_objects(bytes, mut at, depth, options, mut out)?
+            write_merged_array_objects(bytes, mut at, depth, options, tail, mut out)?
         } else {
             out.push_byte(91u8)
-            write_shape_at(bytes, mut at, depth + 1u64, options, mut out)?
+            write_shape_at(bytes, mut at, depth + 1u64, options, tail, mut out)?
             let count: u64 = 1u64
             while true {
                 at = std.json.skip_ws(bytes, at)
@@ -396,7 +446,7 @@ priv fn write_shape_at(
                     push_indent(mut out, depth + 1u64)
                     out.push_bytes(key_raw)
                     out.push_str(": ")
-                    write_shape_at(bytes, mut at, depth + 1u64, options, mut out)?
+                    write_shape_at(bytes, mut at, depth + 1u64, options, tail, mut out)?
                     out.push_byte(10u8)
                     shown += 1u64
                 } else {

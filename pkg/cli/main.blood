@@ -22,7 +22,13 @@ priv fn write_out(text: str) needs { std.sys.Stdio } {
 }
 
 priv fn print_line(text: str) needs { std.sys.Stdio } {
-    write_out("$text\n")
+    // A second small write beats copying a multi-megabyte body to append one byte.
+    if text.len() > 65536u64 {
+        write_out(text)
+        write_out("\n")
+    } else {
+        write_out("$text\n")
+    }
 }
 
 /// A command line that cannot be run. An empty message asks for the help text.
@@ -352,10 +358,12 @@ priv fn send_and_print(
     let resp = try { coagula.engine.execute_request(req)? } catch {
         e => return complain(e.describe())
     }
+    // Show the response first: closing the history database waits for the disk.
+    let rc = render_response_output(resp, o)
     if o.save {
         save_to_history(o.db, req, resp, coagula.core.extract_request_secrets(req).view_of())
     }
-    render_response_output(resp, o)
+    rc
 }
 
 priv fn cmd_http(
@@ -504,10 +512,11 @@ priv fn cmd_run(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio, std.sy
     if outcome.missing_vars.len() > 0u64 {
         std.sys.Stdio.eprintln("coagula: warning: placeholders without a value: ${coagula.core.join_comma(outcome.missing_vars.view_of())}")
     }
+    let rc = render_response_output(outcome.response, o)
     if o.save {
         save_to_history(o.db, outcome.scrubbed_request, outcome.response, outcome.secrets_used.view_of())
     }
-    render_response_output(outcome.response, o)
+    rc
 }
 
 priv fn cmd_bench(mut args: Args) -> u8 needs {
@@ -674,7 +683,7 @@ priv fn cmd_import(args: [str]) -> u8 needs { std.sys.Stdio } {
     0u8
 }
 
-priv fn cmd_shape(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn cmd_shape(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     if args.len() < 2u64 {
         std.sys.Stdio.eprintln("usage: coagula shape <file.json | -> [--depth N] [--max-bytes N]")
         return 2u8
@@ -718,7 +727,7 @@ priv fn cmd_shape(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 
     let t0 = std.perf.now_ns()
     let opts = coagula.core.ShapeOptions { max_depth, max_output_bytes: max_bytes }
-    let shape = try { coagula.core.extract_json_shape(raw_bytes.view_of(), opts)? } catch {
+    let shape = try { coagula.engine.extract_json_shape_parallel(raw_bytes.view_of(), opts)? } catch {
         e => {
             std.sys.Stdio.eprintln("coagula: invalid JSON: ${e.format()}")
             return 1u8
@@ -1017,7 +1026,7 @@ pub fn main() -> u8 {
                     return 0u8
                 }
                 "import" => return cmd_import(args.view_of())
-                "shape" => return provide { std.sys.SystemFs } { cmd_shape(args.view_of()) }
+                "shape" => return provide { std.sys.SystemFs, std.tasks.PoolTasks } { cmd_shape(args.view_of()) }
                 "history" => return provide { std.sys.SystemFs, std.sys.Clock.Live } { cmd_history(args.view_of()) }
                 _ => ()
             }

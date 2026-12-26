@@ -8,6 +8,39 @@ priv struct BenchSample {
     pub bytes: u64,
 }
 
+/// What one worker measured, and why its first failed request failed.
+priv struct Batch {
+    pub samples: Vec<BenchSample> = [],
+    pub why: str = "",
+}
+
+/// The cause alone: the URL is the same for every request and may hold a credential.
+priv fn client_error_reason(e: http.ClientError) -> str {
+    match e {
+        .Response { kind, .. } => "$kind"
+        .Request { kind, .. } => match kind {
+            .Connect { detail } => "could not connect: $detail"
+            .Dns { host, detail } => "could not resolve $host: $detail"
+            .Timeout { .. } => "timed out"
+            .Cancelled => "cancelled"
+            .Transport { detail } => "connection failed: $detail"
+            _ => "$kind"
+        }
+    }
+}
+
+priv fn note_failure(mut why: str, reason: str) {
+    if why.len() == 0u64 {
+        why = reason.clone()
+    }
+}
+
+/// The report for a run in which nothing could be sent.
+priv fn nothing_sent(spec: coagula.core.RequestSpec, conc_raw: u64, n: u64, why: str) -> coagula.core.BenchReport {
+    let batches: Vec<Batch> = [Batch { why: why.clone() }]
+    finalize_bench(spec, conc_raw, n, 1u64, batches.view_of())
+}
+
 @derive(Copy, Eq)
 priv struct SlotMeta {
     pub active: bool = false,
@@ -38,15 +71,19 @@ priv fn finalize_bench(
     conc_raw: u64,
     n: u64,
     wall_ns: u64,
-    worker_batches: [Vec<BenchSample>],
+    worker_batches: [Batch],
 ) -> coagula.core.BenchReport {
     let latencies = Vec.with_capacity<u64>(n)
     let statuses: Vec<coagula.core.StatusCount> = []
     let failed: u64 = 0u64
     let total_bytes: u64 = 0u64
+    let seen: u64 = 0u64
+    let first_error = ""
 
     for batch in worker_batches {
-        for s in batch {
+        note_failure(mut first_error, batch.why)
+        seen += batch.samples.len()
+        for s in batch.samples {
             if s.ok {
                 latencies.push(s.latency_ns)
                 total_bytes += s.bytes
@@ -57,7 +94,11 @@ priv fn finalize_bench(
         }
     }
 
-    coagula.core.summarize_bench(
+    // A worker that stopped early never sent its share. Those requests failed too.
+    if seen < n {
+        failed += n - seen
+    }
+    let report = coagula.core.summarize_bench(
         spec.url,
         spec.method.as_str(),
         conc_raw,
@@ -67,6 +108,8 @@ priv fn finalize_bench(
         move latencies,
         move statuses,
     )
+    report.first_error = first_error
+    report
 }
 
 /// Runs a persistent-worker concurrent load test using Blood's structured concurrency
@@ -86,12 +129,16 @@ pub fn run_bench(
     let per_worker_hint = (n / workers) + 4u64
     let t_wall_start = std.perf.now_ns()
 
-    let worker_batches = std.tasks.for_n_bounded<Vec<BenchSample>>(workers, workers) { _w =>
+    let worker_batches = std.tasks.for_n_bounded<Batch>(workers, workers) { _w =>
         let local = Vec.with_capacity<BenchSample>(per_worker_hint)
+        let why = ""
         let req_opt: Option<http.ClientRequest> = try {
             .Some(to_client_request(spec)?)
         } catch {
-            Error.InvalidHeader { .. } | Error.HttpFailed { .. } | Error.PolicyDenied { .. } => .None
+            e => {
+                why = e.describe()
+                .None
+            }
         }
         while true {
             let idx = counter.fetch_add(1u64, .Relaxed)
@@ -110,7 +157,8 @@ pub fn run_bench(
                         bytes: resp.body.len(),
                     }
                 } catch {
-                    http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
+                    e => {
+                        note_failure(mut why, client_error_reason(e))
                         let t1 = std.perf.now_ns()
                         BenchSample {
                             ok: false,
@@ -130,7 +178,7 @@ pub fn run_bench(
                 })
             }
         }
-        local
+        Batch { samples: local, why }
     }
 
     let t_wall_end = std.perf.now_ns()
@@ -181,7 +229,7 @@ priv fn run_reactor_shard(
     n: u64,
     shard_conc: u64,
     counter: std.sync.Atomic<u64>,
-) -> Vec<BenchSample> needs {
+) -> Batch needs {
     std.sys.Net,
     std.sys.Clock,
     std.sys.Poll,
@@ -202,8 +250,9 @@ priv fn run_reactor_shard(
     }
     let core = match move core_res {
         .Ok(c) => c
-        .Err(_) => return local
+        .Err(e) => return Batch { samples: local, why: "could not start: $e" }
     }
+    let why = ""
 
     let slots: Vec<SlotMeta> = Vec.with_capacity<SlotMeta>(shard_conc + 4u64)
     let bodies: Vec<OpenBodyEntry> = Vec.with_capacity<OpenBodyEntry>(shard_conc + 4u64)
@@ -250,7 +299,8 @@ priv fn run_reactor_shard(
                         }
                         in_flight += 1u64
                     }
-                    .Err(_) => {
+                    .Err(e) => {
+                        note_failure(mut why, client_error_reason(e))
                         local.push(BenchSample { ok: false, status: 0u16, latency_ns: 0u64, bytes: 0u64 })
                     }
                 }
@@ -266,7 +316,10 @@ priv fn run_reactor_shard(
                 let _ = core.poll_once(core.next_deadline_ns())?
                 true
             } catch {
-                std.sys.IoError { .. } => false
+                e => {
+                    note_failure(mut why, "stopped: $e")
+                    false
+                }
             }
             if !poll_ok {
                 break
@@ -343,7 +396,7 @@ priv fn run_reactor_shard(
                         }
                     }
                 }
-                .OpenFailed { slot, gen: _, err: _, retryable_stale } => {
+                .OpenFailed { slot, gen: _, err, retryable_stale } => {
                     let idx = slot.to_u64()
                     ensure_slot(mut slots, idx)
                     if retryable_stale && !slots[idx].retried_stale {
@@ -368,7 +421,8 @@ priv fn run_reactor_shard(
                                     retried_stale: true,
                                 }
                             }
-                            .Err(_) => {
+                            .Err(e) => {
+                                note_failure(mut why, client_error_reason(e))
                                 let t1 = std.perf.now_ns()
                                 let t0 = slots[idx].t0_ns
                                 local.push(BenchSample {
@@ -382,6 +436,7 @@ priv fn run_reactor_shard(
                             }
                         }
                     } else {
+                        note_failure(mut why, client_error_reason(err))
                         let t1 = std.perf.now_ns()
                         let t0 = slots[idx].t0_ns
                         local.push(BenchSample {
@@ -394,7 +449,8 @@ priv fn run_reactor_shard(
                         if in_flight > 0u64 { in_flight -= 1u64 }
                     }
                 }
-                .ReadFailed { slot, gen: _, err: _ } => {
+                .ReadFailed { slot, gen: _, err } => {
+                    note_failure(mut why, client_error_reason(err))
                     let idx = slot.to_u64()
                     ensure_slot(mut slots, idx)
                     if take_body_for_slot(mut bodies, slot) is .Some(body) {
@@ -423,7 +479,7 @@ priv fn run_reactor_shard(
         let _ = core.submit_close(move handle, true, close_now_ns)
     }
     core.shutdown()
-    local
+    Batch { samples: local, why }
 }
 
 /// Multi-core sharded non-blocking HTTP load engine: runs one lock-free
@@ -460,17 +516,11 @@ pub fn run_bench_sharded(
 
     let parsed = match parsed_res {
         .Ok(u) => u
-        .Err(_) => {
-            let empty_batches: Vec<Vec<BenchSample>> = []
-            return finalize_bench(spec, conc_raw, n, 1u64, empty_batches.view_of())
-        }
+        .Err(_) => return nothing_sent(spec, conc_raw, n, "invalid URL: it needs http:// or https:// and a host")
     }
     let base_req = match base_req_res {
         .Ok(r) => r
-        .Err(_) => {
-            let empty_batches: Vec<Vec<BenchSample>> = []
-            return finalize_bench(spec, conc_raw, n, 1u64, empty_batches.view_of())
-        }
+        .Err(e) => return nothing_sent(spec, conc_raw, n, e.describe())
     }
 
     // Resolve host DNS ONCE upfront instead of per-request
@@ -481,11 +531,10 @@ pub fn run_bench_sharded(
     }
     let raw_addrs = match addrs_res {
         .Ok(v) => v
-        .Err(_) => []
+        .Err(e) => return nothing_sent(spec, conc_raw, n, "could not resolve ${parsed.host}: $e")
     }
     if raw_addrs.len() == 0u64 {
-        let empty_batches: Vec<Vec<BenchSample>> = []
-        return finalize_bench(spec, conc_raw, n, 1u64, empty_batches.view_of())
+        return nothing_sent(spec, conc_raw, n, "could not resolve ${parsed.host}")
     }
 
     // For HTTPS, delegate to http.Client.Reactor which manages system TLS roots & session pool.
@@ -511,8 +560,14 @@ pub fn run_bench_sharded(
     let rem_w = workers % shards
     let t_wall_start = std.perf.now_ns()
 
-    let shard_batches = std.tasks.for_n_bounded<Vec<BenchSample>>(shards, shards) { s =>
+    let target = wire_target(spec, base_req, parsed, raw_addrs.view_of())
+    // Small runs hand out requests one at a time so every connection gets some.
+    let claim = std.num.clamp(n / (workers * 8u64), 1u64, 8u64)
+    let shard_batches = std.tasks.for_n_bounded<Batch>(shards, shards) { s =>
         let sw = base_w + (if s < rem_w { 1u64 } else { 0u64 })
+        if target is .Some(t) {
+            return run_wire_shard(t, n, sw, claim, n / shards + 64u64, counter)
+        }
         run_reactor_shard(
             base_req.clone(),
             raw_addrs.clone(),
