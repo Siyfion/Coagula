@@ -45,7 +45,7 @@ priv struct WireTarget {
 
 priv struct WireShard {
     pub conns: Vec<WireConn>,
-    pub samples: Vec<BenchSample>,
+    pub batch: Batch,
     pub scratch: std.bytes.Bytes,
     pub decoded: std.bytes.Bytes,
     /// A lower bound on the earliest deadline of any in-flight request.
@@ -167,7 +167,7 @@ priv fn wire_close(mut c: WireConn, mut poll: std.sys.Poller) needs { std.sys.Ne
 priv fn wire_finish(mut s: WireShard, mut poll: std.sys.Poller, idx: u64, ok: bool) needs { std.sys.Net, std.sys.Poll } {
     let t1 = std.perf.now_ns()
     let t0 = s.conns[idx].t0_ns
-    s.samples.push(BenchSample {
+    record_sample(mut s.batch, BenchSample {
         ok,
         status: if ok { s.conns[idx].status } else { 0u16 },
         latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
@@ -378,7 +378,6 @@ priv fn wire_on_head_bytes(mut s: WireShard, mut poll: std.sys.Poller, t: WireTa
         s.conns[idx].framing = span.framing
         // A reply that overtakes its own request body ends the exchange, but not cleanly.
         s.conns[idx].close_after = must_close || span.status == 101u16 || s.conns[idx].sent < t.wire.len()
-        s.conns[idx].rx.consume(span.body_start)
         match span.framing {
             .Empty => s.conns[idx].remaining = 0u64
             .Sized { len } => s.conns[idx].remaining = len
@@ -393,18 +392,20 @@ priv fn wire_on_head_bytes(mut s: WireShard, mut poll: std.sys.Poller, t: WireTa
             wire_lose(mut s, mut poll, idx, "could not watch the connection")
             return
         }
-        // Move the bytes that followed the head through the same path later body reads take.
-        s.scratch.clear()
-        s.scratch.push_bytes(s.conns[idx].rx.view_of())
+        // Only chunk framing needs the actual bytes. Count the rest in place.
+        let got = s.conns[idx].rx.len() - span.body_start
+        if span.framing is .Chunked {
+            s.scratch.clear()
+            s.scratch.push_bytes(s.conns[idx].rx.view_range(span.body_start, s.conns[idx].rx.len()))
+        }
         s.conns[idx].rx.clear()
-        wire_on_body_bytes(mut s, mut poll, idx)
+        wire_on_body_bytes(mut s, mut poll, idx, got)
         return
     }
 }
 
-/// Counts and discards the body bytes in `s.scratch`.
-priv fn wire_on_body_bytes(mut s: WireShard, mut poll: std.sys.Poller, idx: u64) needs { std.sys.Net, std.sys.Poll } {
-    let got = s.scratch.len()
+/// For chunked responses the bytes to decode are in scratch.
+priv fn wire_on_body_bytes(mut s: WireShard, mut poll: std.sys.Poller, idx: u64, got: u64) needs { std.sys.Net, std.sys.Poll } {
     let done = false
     match s.conns[idx].framing {
         .Empty => {
@@ -488,7 +489,10 @@ priv fn wire_on_event(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget,
         .Head => wire_read_head(mut s, mut poll, t, idx)
         .Body => {
             match wire_recv(s.conns[idx].fd, mut s.scratch, WIRE_BODY_CHUNK) {
-                .Moved { .. } => wire_on_body_bytes(mut s, mut poll, idx)
+                .Moved { .. } => {
+                    let got = s.scratch.len()
+                    wire_on_body_bytes(mut s, mut poll, idx, got)
+                }
                 .Blocked => ()
                 .Ended => {
                     if s.conns[idx].framing is .UntilClose {
@@ -552,7 +556,7 @@ priv fn run_wire_shard(
 ) -> Batch needs { std.sys.Net, std.sys.Poll } {
     let s = WireShard {
         conns: Vec.with_capacity<WireConn>(shard_conc),
-        samples: Vec.with_capacity<BenchSample>(sample_hint),
+        batch: Batch { latencies: Vec.with_capacity<u64>(sample_hint) },
         scratch: std.bytes.Bytes.with_capacity(WIRE_BODY_CHUNK),
         decoded: std.bytes.Bytes.new(),
         next_sweep_ns: std.u64.MAX,
@@ -636,6 +640,7 @@ priv fn run_wire_shard(
         wire_close(mut conn, mut poll)
     }
     std.sys.Poll.close(mut poll) ?? ()
-    let WireShard { samples, why, .. } = move s
-    Batch { samples, why }
+    let WireShard { batch, why, .. } = move s
+    batch.why = why
+    batch
 }

@@ -115,15 +115,39 @@
     });
   }
 
+  function selectButton(selector, current) {
+    document.querySelectorAll(selector).forEach((button) => {
+      const selected = button === current;
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
+  }
+  document.querySelectorAll('.tab-btn, .rail-pill').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.classList.contains('active')));
+  });
+
   // --- Hero Quickstart Tabs ---
+  const humanCommands = [
+    './coagula GET https://api.github.com/repos/anomalyco/blood --no-samples',
+    './coagula run collections/public_apis.coag.toml github_blood_repo --json --extract full_name',
+    './coagula ui collections/public_apis.coag.toml',
+  ];
+  const mcpConfig = `{
+  "mcpServers": {
+    "coagula": {
+      "command": "/absolute/path/to/coagula/coagula",
+      "args": ["mcp", "--policy", "/absolute/path/to/coagula/coagula-policy.example.toml"]
+    }
+  }
+}`;
   const qsSnippets = {
     human: {
-      raw: `coagula GET https://api.github.com/repos/anomalyco/blood --shape\ncoagula bench http://127.0.0.1:8787/v1/status -n 2000 -c 32\ncoagula ui collections/public_apis.coag.toml`,
-      html: `<span class="prompt">$</span> coagula GET https://api.github.com/repos/anomalyco/blood --shape  <span class="comment"># zero-DOM schema</span>\n<span class="prompt">$</span> coagula bench http://127.0.0.1:8787/v1/status -n 2000 -c 32       <span class="comment"># sharded load test</span>\n<span class="prompt">$</span> coagula ui collections/public_apis.coag.toml                      <span class="comment"># launch native GPU UI</span>`
+      raw: humanCommands.join('\n'),
+      html: humanCommands.map(cmd => `<span class="prompt">$</span> ${cmd}`).join('\n')
     },
     agent: {
-      raw: `{\n  "mcpServers": {\n    "coagula": {\n      "command": "coagula",\n      "args": ["mcp", "--policy", "coagula-policy.toml"]\n    }\n  }\n}`,
-      html: `<span class="comment">// Add to Claude Desktop, Cursor, Antigravity, or any MCP client (13 tools + SSRF firewall)</span>\n{\n  <span class="tk-k">"mcpServers"</span>: {\n    <span class="tk-k">"coagula"</span>: { <span class="tk-k">"command"</span>: <span class="tk-s">"coagula"</span>, <span class="tk-k">"args"</span>: [<span class="tk-s">"mcp"</span>, <span class="tk-s">"--policy"</span>, <span class="tk-s">"coagula-policy.toml"</span>] }\n  }\n}`
+      raw: mcpConfig,
+      html: `<span class="comment">// Replace both paths. Start the server in your workspace.</span>\n${mcpConfig}`
     }
   };
   let activeQs = 'human';
@@ -135,10 +159,7 @@
     btn.addEventListener('click', () => {
       tick(560);
       activeQs = btn.dataset.qs;
-      document.querySelectorAll('[data-qs]').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-        b.setAttribute('aria-selected', String(b === btn));
-      });
+      selectButton('[data-qs]', btn);
       renderQs();
     });
   });
@@ -150,64 +171,64 @@
   // --- BAND 1: Interactive Benchmark Stage ---
   const macosBench = {
     json: {
-      title: '20 MiB JSON (150,000 records) — typed schema extraction',
-      sub: 'lower is faster · end-to-end incl. process startup & file read',
-      note: 'Coagula walks raw [u8] bytes in a single pass (1.9 GiB/s), splits long arrays across cores, and peaks at 29.9 MiB RSS vs 200 MiB for jq.',
-      badge: '19× jq',
+      title: '19.46 MiB JSON · 150,000 records · 11 rounds',
+      sub: 'lower is faster · includes startup and file read',
+      note: 'Coagula summarizes the structure without a DOM. The jq query reports types, record count and a sample row. Peak RSS was 29.9 MiB for Coagula and 200 MiB for jq.',
+      badge: '18.5× jq',
       rows: [
-        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 5, val: '9.86 ms', sub: '1.9 GiB/s · 1.00×', winner: true },
-        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 100, val: '189.70 ms', sub: '19.2× slower' },
+        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 5.4, val: '10.20 ms', sub: '1.86 GiB/s', winner: true },
+        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 100, val: '188.21 ms', sub: '18.5× the elapsed time' },
       ]
     },
     load: {
       title: 'Sustained HTTP load (100,000 requests · concurrency 32)',
       sub: 'higher req/s is better · median of 5 interleaved rounds · same local server',
-      note: '1.38× faster than oha on plain HTTP/1.1 with small responses. The Coagula bench ships in the same binary as everything else.',
-      badge: '205k/s',
+      note: '1.35× the throughput of oha on local HTTP/1.1 with 80-byte responses. HTTPS uses a different transport.',
+      badge: '203k/s',
       rows: [
-        { name: 'coagula bench', meta: 'Blood · 8 sharded event loops', pct: 100, val: '205,315 req/s', sub: 'p50 0.153 ms · 100k/100k ok', winner: true },
-        { name: 'oha 1.17.0', meta: 'Rust · Tokio / Hyper', pct: 73, val: '149,210 req/s', sub: 'p50 0.212 ms · 100k/100k ok' },
+        { name: 'coagula bench', meta: 'Blood · sharded event loops', pct: 100, val: '203,170 req/s', sub: 'p50 0.155 ms · p99 0.190 ms', winner: true },
+        { name: 'oha 1.17.0', meta: 'Rust · Tokio / Hyper', pct: 74, val: '150,199 req/s', sub: 'p50 0.211 ms · p99 0.252 ms' },
       ]
     },
     get: {
-      title: 'Single live local HTTP GET (31 interleaved rounds)',
+      title: 'Single local HTTP GET (31 interleaved rounds)',
       sub: 'lower is faster · full process spawn + connect + response',
-      note: 'Routed through lightweight http.ClientFetch (no thread pool or reactor spin-up). 1.41× faster than Rust xh.',
-      badge: '4.60 ms',
+      note: 'Each process fetched the same small response from the local C fixture.',
+      badge: '4.83 ms',
       rows: [
-        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 68, val: '4.60 ms', sub: 'min 4.23 ms · 1.41× vs xh', winner: true },
-        { name: 'xh 0.26.3', meta: 'Rust · HTTP CLI only', pct: 96, val: '6.47 ms', sub: 'min 5.60 ms' },
-        { name: 'curl 8.7.1', meta: 'C · macOS system build', pct: 100, val: '6.77 ms', sub: 'min 5.81 ms' },
+        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 70.5, val: '4.83 ms', sub: 'min 4.32 ms · 1.41× vs xh', winner: true },
+        { name: 'xh 0.26.3', meta: 'Rust · HTTP CLI', pct: 99.3, val: '6.80 ms', sub: 'min 5.97 ms' },
+        { name: 'curl 8.7.1', meta: 'C · macOS system build', pct: 100, val: '6.85 ms', sub: 'min 5.88 ms' },
       ]
     },
     size: {
       title: 'All-in-one binary footprint vs separate tools',
       sub: 'smaller is better · release -O3 binaries on disk',
-      note: 'CLI + Metal GPU UI + TUI + 13-tool MCP + Bench + Race + Workflow + SQLite in 10.53 MiB (43% smaller than xh+oha+jq alone).',
+      note: 'Coagula includes a Metal desktop, terminal, CLI, MCP, load tests, races, workflows and SQLite.',
       badge: '10.5 MiB',
       rows: [
-        { name: 'coagula', meta: 'GUI + TUI + CLI + MCP + Bench + SQLite', pct: 57, val: '10.53 MiB', sub: '43% smaller than CLI stack', winner: true },
-        { name: 'xh + oha + jq', meta: '3 separate Rust/C CLI tools (no GUI/MCP)', pct: 100, val: '18.49 MiB', sub: '1.76× larger · still no UI' },
+        { name: 'coagula', meta: 'Blood v0.0.23', pct: 57, val: '10.53 MiB', sub: '43% smaller than CLI stack', winner: true },
+        { name: 'xh + oha + jq', meta: '3 Rust/C CLI tools', pct: 100, val: '18.49 MiB', sub: 'combined executable size' },
       ]
     }
   };
 
   const windowsBench = {
     json: {
-      title: '20 MiB JSON (150,000 records) — typed schema extraction',
+      title: '19.46 MiB JSON · 150,000 records · Intel Core i9-14900K',
       sub: 'lower is faster · 11 interleaved rounds · end-to-end incl. startup & file read',
       note: 'Single-pass byte scanner splits long arrays across cores (1,264.3 MiB/s) — 24.0× faster than C jq 1.8.2 on i9-14900K.',
       badge: '24.0× jq',
       rows: [
-        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 4, val: '15.39 ms', sub: '1,264.3 MiB/s · 1.00×', winner: true },
-        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 15, val: '369.24 ms', sub: '24.0× slower' },
+        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 0.61, val: '15.39 ms', sub: '1,264.3 MiB/s · 1.00×', winner: true },
+        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 14.72, val: '369.24 ms', sub: '24.0× slower' },
         { name: 'PowerShell JSON', meta: '.NET ConvertFrom-Json', pct: 100, val: '2,507.99 ms', sub: '163.0× slower' },
       ]
     },
     load: {
       title: 'Sustained HTTP load (100,000 requests · concurrency 32)',
       sub: 'higher req/s is better · median of 5 interleaved rounds · same local_server.c fixture',
-      note: 'Non-blocking HTTP/1.1 load engine across 8 sharded loops: 1.59× faster than Rust oha 1.17.0 with 2.0× lower p50 (31 µs vs 63 µs) and 2.4× lower p99 (91 µs vs 217 µs).',
+      note: 'This earlier Windows build sustained 1.59× the throughput of oha with small HTTP/1.1 responses.',
       badge: '690k/s',
       rows: [
         { name: 'coagula bench', meta: 'Blood · 8 sharded event loops', pct: 100, val: '689,807 req/s', sub: 'p50 0.031 ms · p99 0.091 ms', winner: true },
@@ -217,11 +238,11 @@
     get: {
       title: 'Single live local HTTP GET (31 interleaved rounds)',
       sub: 'lower is faster · full process spawn + connect + response',
-      note: 'Routed through lightweight http.ClientFetch (no thread pool or reactor spin-up). 1.31× faster than Rust xh.',
+      note: 'In this earlier Windows test, curl had the lowest median time.',
       badge: '8.70 ms',
       rows: [
-        { name: 'curl', meta: 'C · dynamic OS DLLs', pct: 60, val: '6.91 ms', sub: 'min 6.56 ms' },
-        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 76, val: '8.70 ms', sub: 'min 8.29 ms · 1.31× vs xh', winner: true },
+        { name: 'curl', meta: 'C · dynamic OS DLLs', pct: 60, val: '6.91 ms', sub: 'min 6.56 ms', winner: true },
+        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 76, val: '8.70 ms', sub: 'min 8.29 ms · 1.31× vs xh' },
         { name: 'xh 0.26.3', meta: 'Rust · HTTP CLI only', pct: 100, val: '11.44 ms', sub: 'min 11.00 ms' },
       ]
     },
@@ -232,7 +253,7 @@
       badge: '11.1 MiB',
       rows: [
         { name: 'coagula.exe', meta: 'GUI + TUI + CLI + MCP + Bench + SQLite', pct: 60, val: '11.13 MiB', sub: '40% smaller than CLI stack', winner: true },
-        { name: 'xh + oha + jq', meta: '3 separate Rust/C CLI tools (no GUI/MCP)', pct: 100, val: '18.70 MiB', sub: '1.68× larger · still no UI' },
+        { name: 'xh + oha + jq', meta: '3 separate Rust/C CLI tools (no GUI/MCP)', pct: 100, val: '18.70 MiB', sub: 'combined executable size' },
       ]
     }
   };
@@ -251,7 +272,7 @@
     document.getElementById('bench-repro').textContent = repro;
     document.querySelectorAll('[data-badge]').forEach((el) => { el.textContent = data[el.dataset.badge].badge; });
     document.getElementById('bench-title').textContent = d.title;
-    document.getElementById('bench-sub').textContent = d.sub;
+    document.getElementById('bench-sub').textContent = (benchOs === 'windows' ? 'Historical · ' : '') + d.sub;
     document.getElementById('bench-note').textContent = d.note;
     const list = document.getElementById('bench-list');
     list.innerHTML = d.rows.map((r) => `
@@ -280,7 +301,7 @@
   document.querySelectorAll('[data-bench]').forEach((btn) => {
     btn.addEventListener('click', () => {
       tick(540);
-      document.querySelectorAll('[data-bench]').forEach((b) => b.classList.toggle('active', b === btn));
+      selectButton('[data-bench]', btn);
       renderBench(btn.dataset.bench);
     });
   });
@@ -289,7 +310,7 @@
     btn.addEventListener('click', () => {
       tick(540);
       benchOs = btn.dataset.benchOs;
-      document.querySelectorAll('[data-bench-os]').forEach((b) => b.classList.toggle('active', b === btn));
+      selectButton('[data-bench-os]', btn);
       renderBench(benchKey);
     });
   });
@@ -297,45 +318,53 @@
   // --- BAND 2: Zero-DOM JSON Stage ---
   const shapeViews = {
     shape: {
-      title: 'coagula shape payload-20mb.json',
-      sub: '312 bytes · scanned 19.46 MiB in 9.86 ms (1.9 GiB/s)',
+      title: 'coagula shape payload-20mb.json --no-samples',
+      sub: '238 bytes including the final newline · 19.46 MiB input',
       html: [
-        `<span class="source-row"><span class="tk-m">{</span><span class="source-note">single-pass byte scanner · 0 DOM allocations</span></span>`,
-        `<span class="source-row">  <span class="tk-k">"service"</span>: <span class="tk-s">str ("coagula-bench")</span></span>`,
-        `<span class="source-row">  <span class="tk-k">"count"</span>: <span class="tk-n">int (150000)</span></span>`,
-        `<span class="source-row">  <span class="tk-k">"records"</span>: <span class="tk-m">[{</span><span class="source-note">samples 8 array items for sparse schemas</span></span>`,
-        `<span class="source-row">    <span class="tk-k">"id"</span>: <span class="tk-n">int (1)</span></span>`,
-        `<span class="source-row">    <span class="tk-k">"region"</span>: <span class="tk-s">str ("eu-west-1")</span></span>`,
-        `<span class="source-row">    <span class="tk-k">"latency_ms"</span>: <span class="tk-n">float (1.42)</span></span>`,
-        `<span class="source-row">    <span class="tk-k">"error"</span>?: <span class="tk-s">str ("timeout")</span> | <span class="tk-b">null</span><span class="source-note warn">auto-detected optional &amp; nullable!</span></span>`,
-        `<span class="source-row">  <span class="tk-m">}; len=150000]</span><span class="source-note">99.998% fewer bytes sent to LLM context</span></span>`,
-        `<span class="source-row"><span class="tk-m">}</span></span>`,
-      ].join('')
+        '<span class="tk-m">{</span>',
+        '  <span class="tk-k">"meta"</span>: {',
+        '    <span class="tk-k">"service"</span>: <span class="tk-s">str</span>',
+        '    <span class="tk-k">"region"</span>: <span class="tk-s">str</span>',
+        '    <span class="tk-k">"version"</span>: <span class="tk-n">int</span>',
+        '  }',
+        '  <span class="tk-k">"records"</span>: [{',
+        '      <span class="tk-k">"id"</span>: <span class="tk-n">int</span>',
+        '      <span class="tk-k">"email"</span>: <span class="tk-s">str</span>',
+        '      <span class="tk-k">"role"</span>: <span class="tk-s">str</span>',
+        '      <span class="tk-k">"active"</span>: <span class="tk-b">bool</span>',
+        '      <span class="tk-k">"latency_ms"</span>: <span class="tk-n">float</span>',
+        '      <span class="tk-k">"tags"</span>: [<span class="tk-s">str</span>; len=4]',
+        '    }; len=<span class="tk-n">150000</span>]',
+        '<span class="tk-m">}</span>',
+      ].map(line => `<span class="source-row">${line}</span>`).join('')
     },
     inspect: {
-      title: 'coagula_inspect { response_id: "resp_1", op: "extract", paths: [...] }',
-      sub: '0 network calls · served from bounded 64 MiB LRU cache',
+      title: 'coagula_inspect · extract from a cached HTTP response',
+      sub: '0 network calls · FIFO cache · 16 entries or 64 MiB, newest always kept',
       html: [
-        `<span class="source-row"><span class="tk-m">// Agent drills into cached 20 MiB response without re-hitting the API:</span></span>`,
-        `<span class="source-row"><span class="tk-k">"paths"</span>: [<span class="tk-s">"records[0:3].region"</span>, <span class="tk-s">"records[-1].id"</span>]<span class="source-note">single-pass slice &amp; negative index</span></span>`,
-        `<span class="source-row"> </span>`,
-        `<span class="source-row"><span class="tk-m">{</span></span>`,
-        `<span class="source-row">  <span class="tk-k">"response_id"</span>: <span class="tk-s">"resp_1"</span>,</span>`,
-        `<span class="source-row">  <span class="tk-k">"batch"</span>: [</span>`,
-        `<span class="source-row">    { <span class="tk-k">"path"</span>: <span class="tk-s">"records[0:3].region"</span>, <span class="tk-k">"ok"</span>: <span class="tk-b">true</span>, <span class="tk-k">"value"</span>: <span class="tk-s">"[\"eu-west-1\",\"us-east-1\",\"ap-south-1\"]"</span> },</span>`,
-        `<span class="source-row">    { <span class="tk-k">"path"</span>: <span class="tk-s">"records[-1].id"</span>,      <span class="tk-k">"ok"</span>: <span class="tk-b">true</span>, <span class="tk-k">"value"</span>: <span class="tk-n">"150000"</span> }</span>`,
-        `<span class="source-row">  ]</span>`,
-        `<span class="source-row"><span class="tk-m">}</span><span class="source-note">typo? returns sibling available_keys automatically</span></span>`,
+        '<span class="source-row"><span class="tk-m">// Arguments</span></span>',
+        '<span class="source-row">{"response_id":"resp_3","op":"extract",</span>',
+        '<span class="source-row"> "paths":["records[0:3].id","records[-1].id"]}</span>',
+        '<span class="source-row"> </span>',
+        '<span class="source-row"><span class="tk-m">// Result</span></span>',
+        '<span class="source-row">{</span>',
+        '<span class="source-row">  <span class="tk-k">"response_id"</span>: <span class="tk-s">"resp_3"</span>,</span>',
+        '<span class="source-row">  <span class="tk-k">"results"</span>: [</span>',
+        '<span class="source-row">    { "path": "records[0:3].id", "value": <span class="tk-s">"[100001,100001,100001]"</span> },</span>',
+        '<span class="source-row">    { "path": "records[-1].id", "value": <span class="tk-s">"100001"</span> }</span>',
+        '<span class="source-row">  ]</span>',
+        '<span class="source-row">}</span>',
       ].join('')
     },
     raw: {
-      title: 'raw JSON dump (what curl / Postman / naive MCP servers return)',
-      sub: '19.46 MiB · ~5,100,000 LLM tokens · stalls Electron renderers',
+      title: 'JSON benchmark fixture · excerpt',
+      sub: '20,400,076 bytes · 150,000 records',
       html: [
-        `<span class="source-row"><span class="tk-m">{"service":"coagula-bench","count":150000,"records":[{"id":1,"region":"eu-west-1",</span></span>`,
-        `<span class="source-row"><span class="tk-m">"latency_ms":1.42,"error":null},{"id":2,"region":"us-east-1","latency_ms":0.91,</span></span>`,
-        `<span class="source-row"><span class="tk-m">"error":"timeout"},{"id":3,"region":"ap-south-1","latency_ms":2.18,"error":null},</span></span>`,
-        `<span class="source-row"><span class="tk-m">... 149,997 MORE OBJECTS (19,461,420 BYTES) ...</span><span class="source-note warn">context limit exceeded · $$ wasted</span></span>`,
+        '<span class="source-row">{"meta":{"service":"coagula","region":"us-east-1","version":23},"records":[</span>',
+        '<span class="source-row">  {"id":100001,"email":"engineer@coagula.dev","role":"systems","active":true,</span>',
+        '<span class="source-row">   "latency_ms":1.42,"tags":["blood","native","zero-gc","mcp"]},</span>',
+        '<span class="source-row"><span class="source-note">… 149,999 more records …</span></span>',
+        '<span class="source-row">]}</span>',
       ].join('')
     }
   };
@@ -350,7 +379,7 @@
   document.querySelectorAll('[data-shape]').forEach((btn) => {
     btn.addEventListener('click', () => {
       tick(580);
-      document.querySelectorAll('[data-shape]').forEach((b) => b.classList.toggle('active', b === btn));
+      selectButton('[data-shape]', btn);
       renderShape(btn.dataset.shape);
     });
   });
@@ -363,21 +392,23 @@
     windows: 'COAGULA — Blood API Workbench (Direct3D 12)',
     linux: 'COAGULA — Blood API Workbench (Vulkan)'
   };
-  const windowsShot = { src: './workbench-preview.png', rss: '106.2 MiB RSS', note: 'live capture of the previous version · current build measured 106.2 MiB RSS' };
+  const windowsShot = { src: './workbench-preview.png', version: 'earlier build', note: 'Earlier Windows build · 106.23 MiB working set' };
   const osShots = {
-    macos: { src: './workbench-macos.png', rss: '97.9 MiB RSS', note: 'rendered by the app · macOS 26 · Apple M4 Max' },
+    macos: { src: './workbench-macos.png', version: 'v0.2.0', note: 'rendered by the app · macOS 26 · Apple M4 Max' },
     windows: windowsShot,
-    linux: { ...windowsShot, note: 'previous Windows version shown · Linux capture pending' }
+    linux: { ...windowsShot, note: 'Windows preview shown · Linux Vulkan is untested' }
   };
-  document.querySelectorAll('[data-os]').forEach((btn) => {
+  document.querySelectorAll('button[data-os]').forEach((btn) => {
     btn.addEventListener('click', () => {
       tick(500);
       const os = btn.dataset.os;
-      document.querySelectorAll('[data-os]').forEach((b) => b.classList.toggle('active', b === btn));
+      selectButton('button[data-os]', btn);
       uiWin.dataset.os = os;
       uiChromeTitle.textContent = osTitles[os];
-      document.getElementById('ui-shot').src = osShots[os].src;
-      document.getElementById('ui-rss').textContent = osShots[os].rss;
+      const shot = document.getElementById('ui-shot');
+      shot.src = osShots[os].src;
+      shot.alt = os === 'macos' ? 'Coagula 0.2.0 workbench on macOS' : 'Coagula workbench on Windows, earlier build';
+      document.getElementById('ui-version').textContent = osShots[os].version;
       document.getElementById('ui-capture-note').textContent = osShots[os].note;
       document.querySelectorAll('[data-mod]').forEach((el) => { el.textContent = os === 'macos' ? '⌘' : 'Ctrl+'; });
     });
@@ -390,15 +421,15 @@
     if (mode === 'bench') {
       // One real macOS (M4 Max) run.
       const buckets = [
-        { lbl: '<= 129 µs', pct: 3, n: 979 },
-        { lbl: '<= 140 µs', pct: 40, n: 12133 },
-        { lbl: '<= 150 µs', pct: 100, n: 30304 },
-        { lbl: '<= 161 µs', pct: 94, n: 28480 },
-        { lbl: '<= 171 µs', pct: 55, n: 16808 },
-        { lbl: '<= 182 µs', pct: 21, n: 6416 },
-        { lbl: '<= 192 µs', pct: 9, n: 2724 },
-        { lbl: '<= 203 µs', pct: 4, n: 1157 },
-        { lbl: '>  203 µs', pct: 3, n: 999, tail: true },
+        { lbl: '≤ 133 µs', pct: 3.9, n: 2641 },
+        { lbl: '≤ 165 µs', pct: 100.0, n: 68054 },
+        { lbl: '≤ 198 µs', pct: 35.3, n: 24040 },
+        { lbl: '≤ 230 µs', pct: 3.6, n: 2430 },
+        { lbl: '≤ 262 µs', pct: 1.6, n: 1094 },
+        { lbl: '≤ 295 µs', pct: 0.4, n: 291 },
+        { lbl: '≤ 327 µs', pct: 0.2, n: 139 },
+        { lbl: '≤ 359 µs', pct: 0.5, n: 311 },
+        { lbl: '> 359 µs', pct: 1.5, n: 1000, tail: true },
       ];
       concStage.innerHTML = `
         <div class="stage-head">
@@ -406,12 +437,12 @@
           <button type="button" class="action-btn" id="rerun-bench">re-run animation</button>
         </div>
         <div class="kpi-strip">
-          <div class="kpi-box"><small>throughput</small><strong class="red">206,256 req/s</strong></div>
-          <div class="kpi-box"><small>p50 median</small><strong>0.152 ms</strong></div>
-          <div class="kpi-box"><small>p99 tail</small><strong class="red">0.203 ms</strong></div>
+          <div class="kpi-box"><small>throughput</small><strong class="red">194,232 req/s</strong></div>
+          <div class="kpi-box"><small>p50 median</small><strong>0.157 ms</strong></div>
+          <div class="kpi-box"><small>p99 tail</small><strong class="red">0.359 ms</strong></div>
           <div class="kpi-box"><small>2xx / total</small><strong class="ok">100k / 100k</strong></div>
         </div>
-        <div class="stage-sub" style="margin-bottom:10px">p99-capped latency histogram (8 sharded event loops)</div>
+        <div class="stage-sub" style="margin-bottom:10px">p99-capped latency histogram · one separate run on the M4 Max · rounded to µs</div>
         ${buckets.map((b) => `
           <div class="hist-row">
             <span style="color:${b.tail ? 'var(--bs-warn)' : 'var(--bs-muted)'}">${b.lbl}</span>
@@ -433,16 +464,16 @@
         { id: 'worker #1', status: '200 OK', cls: 'ok', pct: 94 },
         { id: 'worker #2', status: '200 OK', cls: 'ok', pct: 97 },
         { id: 'worker #3', status: '200 OK', cls: 'ok', pct: 95 },
-        { id: 'worker #4', status: '409 LOCK', cls: 'conflict', pct: 86 },
-        { id: 'worker #5', status: '409 LOCK', cls: 'conflict', pct: 89 },
-        { id: 'worker #6', status: '409 LOCK', cls: 'conflict', pct: 84 },
+        { id: 'worker #4', status: '409 Conflict', cls: 'conflict', pct: 86 },
+        { id: 'worker #5', status: '409 Conflict', cls: 'conflict', pct: 89 },
+        { id: 'worker #6', status: '409 Conflict', cls: 'conflict', pct: 84 },
       ];
       concStage.innerHTML = `
         <div class="stage-head">
           <span class="stage-title">coagula race https://staging.api/coupons/redeem -n 16 -X POST</span>
           <button type="button" class="action-btn" id="fire-race">fire barrier burst</button>
         </div>
-        <div class="stage-sub">vertical crimson line = <code>std.sync.Barrier.wait()</code> simultaneous microsecond release</div>
+        <div class="stage-sub">Illustration of 6 of 16 workers released by <code>std.sync.Barrier</code></div>
         <div class="race-lanes">
           ${lanes.map((l) => `
             <div class="race-lane">
@@ -453,7 +484,7 @@
           `).join('')}
         </div>
         <div class="source-box">
-          <span class="source-row"><mark class="ink-stamp">WARNING</mark>  <span class="tk-k">3/16 concurrent POST mutations returned 200 OK</span><span class="source-note warn">double-spend window detected!</span></span>
+          <span class="source-row"><mark class="ink-stamp">WARNING</mark>  <span class="tk-k">3/16 concurrent POST mutations returned 200 OK</span><span class="source-note warn">check whether repeated successes are expected</span></span>
           <span class="source-row">  [200] x3   (1.4 ms..1.8 ms)  {"redeemed":true,"discount":50}</span>
           <span class="source-row">  [409] x13  (1.5 ms..2.3 ms)  {"error":"coupon already redeemed"}</span>
         </div>
@@ -470,8 +501,8 @@
     } else {
       concStage.innerHTML = `
         <div class="stage-head">
-          <span class="stage-title">coagula diff https://staging.api/v1/plan https://prod.api/v1/plan --ignore request_id,ts</span>
-          <span class="stage-sub">fired concurrently via Blood <code>all { }</code></span>
+          <span class="stage-title">coagula diff https://staging.api/v1/plan https://prod.api/v1/plan --ignore request_id --ignore ts</span>
+          <span class="stage-sub">Example · compared concurrently via Blood <code>all { }</code></span>
         </div>
         <div class="source-box">
           <span class="source-row"><span class="tk-k">COAGULA DIFF</span>  staging (200, 14.2 ms)  vs  prod (200, 18.7 ms)  <span class="tk-s">+2</span> / <span class="tk-k">-2</span> lines</span>
@@ -489,7 +520,7 @@
   document.querySelectorAll('[data-conc]').forEach((btn) => {
     btn.addEventListener('click', () => {
       tick(560);
-      document.querySelectorAll('[data-conc]').forEach((b) => b.classList.toggle('active', b === btn));
+      selectButton('[data-conc]', btn);
       renderConc(btn.dataset.conc);
     });
   });
@@ -497,39 +528,38 @@
   // --- BAND 5: MCP Security & Workflow Simulator ---
   const mcpDemos = {
     redact: {
-      title: 'Pre-Truncation Secret & Header Redaction',
-      sub: 'scrub_response() runs before --shape, --extract, truncation, UI, or SQLite',
+      title: 'MCP response excerpt · credential masking',
+      sub: 'mode = body · include_headers = all · common credentials masked before caching',
       html: [
-        `<span class="source-row"><span class="tk-m">// Even if an echo endpoint reflects your Bearer token or sets cookies:</span></span>`,
-        `<span class="source-row"><span class="tk-k">"headers"</span>: [</span>`,
-        `<span class="source-row">  { <span class="tk-k">"name"</span>: <span class="tk-s">"Set-Cookie"</span>,    <span class="tk-k">"value"</span>: <mark class="ink-stamp">[REDACTED]</mark> }<span class="source-note">stripped automatically</span></span>`,
-        `<span class="source-row">  { <span class="tk-k">"name"</span>: <span class="tk-s">"Content-Type"</span>,  <span class="tk-k">"value"</span>: <span class="tk-s">"application/json"</span> }</span>`,
-        `<span class="source-row">],</span>`,
-        `<span class="source-row"><span class="tk-k">"output"</span>: <span class="tk-s">"{\"echo\":\"</span><mark class="ink-stamp v2">[REDACTED]</mark><span class="tk-s">\",\"prefix\":\"</span><mark class="ink-stamp v3">[REDACTED]</mark><span class="tk-s">\"}"</span></span>`,
-        `<span class="source-row"><span class="source-note" style="padding-left:0">// 16-byte prefix redaction closes truncation bypasses</span></span>`,
+        '<span class="source-row"><span class="tk-k">"headers"</span>: {</span>',
+        '<span class="source-row">  "set-cookie": "<mark class="ink-stamp">[REDACTED]</mark>",</span>',
+        '<span class="source-row">  "content-type": <span class="tk-s">"application/json"</span></span>',
+        '<span class="source-row">},</span>',
+        '<span class="source-row"><span class="tk-k">"output"</span>: "{\\"access_token\\":\\"<mark class="ink-stamp v2">[REDACTED]</mark>\\",\\"user_id\\":42}"</span>',
+        '<span class="source-row"><span class="source-note">Review sensitive data before sharing. Field matching is heuristic.</span></span>',
       ].join('')
     },
     ssrf: {
-      title: 'Default SSRF, Cloud IMDS & Secret Exfiltration Firewall',
-      sub: 'coagula mcp --policy coagula-policy.toml',
+      title: 'Default metadata block and example host policy',
+      sub: 'coagula mcp --policy coagula-policy.example.toml',
       html: [
-        `<span class="source-row"><span class="tk-m">// Prompt-injected agent tries AWS IMDS metadata endpoint:</span></span>`,
+        `<span class="source-row"><span class="tk-m">// Example request to a cloud metadata endpoint</span></span>`,
         `<span class="source-row"><span class="tk-k">tools/call</span> coagula_request { <span class="tk-k">"url"</span>: <span class="tk-s">"http://169.254.169.254/latest/meta-data/"</span> }</span>`,
         `<span class="source-row"> </span>`,
-        `<span class="source-row"><mark class="ink-stamp">POLICY DENIED</mark>  <span class="tk-k">isError: true</span><span class="source-note warn">0 network packets sent</span></span>`,
-        `<span class="source-row">  PolicyError.CloudMetadataBlocked { host: "169.254.169.254" }</span>`,
-        `<span class="source-row"><span class="tk-m">// Also enforces [secrets] host binding: GITHUB_TOKEN → api.github.com only</span></span>`,
+        `<span class="source-row"><mark class="ink-stamp">POLICY DENIED</mark>  <span class="tk-k">isError: true</span><span class="source-note warn">request stopped before sending</span></span>`,
+        `<span class="source-row">  Blocked: 169.254.169.254 is a cloud metadata address.</span>`,
+        `<span class="source-row"><span class="tk-m">// Example [secrets] rule for GITHUB_TOKEN → api.github.com, *.github.com</span></span>`,
       ].join('')
     },
     workflow: {
-      title: 'In-Engine Secret Token Chaining (1 Turn, 0 Secret Leakage)',
+      title: 'Chain a secret inside one workflow',
       sub: 'coagula_workflow_run — login → extract secret → authorized GET → assert',
       html: [
         `<span class="source-row"><span class="tk-k">step 1</span>  POST /auth/login → <span class="tk-s">200 OK</span>  extract <mark class="ink-stamp">TOK (secret)</mark>, UID=42</span>`,
         `<span class="source-row"><span class="tk-k">step 2</span>  GET  /users/42   → <span class="tk-s">200 OK</span>  Header: Authorization: Bearer <mark class="ink-stamp v2">[REDACTED]</mark></span>`,
         `<span class="source-row">        assert_path <span class="tk-s">"name"</span> contains <span class="tk-s">"Ada"</span> → <span class="tk-s">PASS</span></span>`,
         `<span class="source-row"> </span>`,
-        `<span class="source-row">{ <span class="tk-k">"passed"</span>: <span class="tk-b">true</span>, <span class="tk-k">"completed_steps"</span>: <span class="tk-n">2</span>, <span class="tk-k">"wall_ns"</span>: <span class="tk-n">41200000</span> }<span class="source-note">token never entered LLM context</span></span>`,
+        `<span class="source-row">{ <span class="tk-k">"passed"</span>: <span class="tk-b">true</span>, <span class="tk-k">"completed_steps"</span>: <span class="tk-n">2</span>, <span class="tk-k">"wall_ns"</span>: <span class="tk-n">41200000</span> }<span class="source-note">example report excerpt</span></span>`,
       ].join('')
     }
   };
@@ -544,7 +574,7 @@
   document.querySelectorAll('[data-mcp]').forEach((btn) => {
     btn.addEventListener('click', () => {
       tick(600);
-      document.querySelectorAll('[data-mcp]').forEach((b) => b.classList.toggle('active', b === btn));
+      selectButton('[data-mcp]', btn);
       renderMcpDemo(btn.dataset.mcp);
     });
   });
@@ -591,8 +621,16 @@
         const raw = tokens[++i];
         const idx = raw.indexOf(':');
         if (idx > 0) headers.push([raw.slice(0, idx).trim(), raw.slice(idx + 1).trim()]);
-      } else if ((t === '-d' || t === '--data' || t === '--data-raw') && tokens[i + 1]) {
-        body = tokens[++i];
+      } else if (['-d', '--data', '--data-raw', '--data-binary', '--json'].includes(t) && tokens[i + 1]) {
+        if (body && t !== '--json') body += '&';
+        body += tokens[++i];
+        if (t === '--json') {
+          for (const key of ['Content-Type', 'Accept']) {
+            if (!headers.some(([k]) => k.toLowerCase() === key.toLowerCase())) {
+              headers.push([key, 'application/json']);
+            }
+          }
+        }
       } else if (/^https?:\/\//i.test(t) || (!t.startsWith('-') && !url)) {
         url = t;
       }
@@ -609,8 +647,12 @@
       `url = ${escStr(url || 'https://api.example.com')}`,
     ];
     if (body) lines.push(`body = ${escStr(body)}`);
-    if (headers.length) {
-      lines.push(`[request.headers]`);
+    if (new Set(headers.map(([name]) => name)).size < headers.length) {
+      for (const [name, value] of headers) {
+        lines.push('[[request.header]]', `name = ${escStr(name)}`, `value = ${escStr(value)}`);
+      }
+    } else if (headers.length) {
+      lines.push('[request.headers]');
       for (const [k, v] of headers) {
         lines.push(`${JSON.stringify(k)} = ${escStr(v)}`);
       }
@@ -628,7 +670,7 @@
   document.querySelectorAll('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       tick(520);
-      document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b === btn));
+      selectButton('[data-preset]', btn);
       curlIn.value = presets[btn.dataset.preset];
       updateConverter();
     });

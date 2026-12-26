@@ -4,19 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Coagula — an unreasonably fast API workbench for humans and agents</title>
-  <meta name="description" content="10.5 MiB native Blood API workbench, sharded load tester, barrier race hunter, 1.9 GiB/s zero-DOM JSON scanner, GPU desktop UI, and 13-tool policy-enforced MCP server.">
+  <meta name="description" content="Coagula 0.2.0 brings HTTP, GraphQL, load tests, races and diffs to one native Blood app. Use the desktop, terminal, CLI or 13-tool MCP server.">
   <meta name="theme-color" content="#090909">
   <link rel="canonical" href="https://coagula.dev/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Coagula">
   <meta property="og:url" content="https://coagula.dev/">
   <meta property="og:title" content="Coagula — an unreasonably fast API workbench for humans and agents">
-  <meta property="og:description" content="10.5 MiB native Blood binary. 19× faster than C jq (1.9 GiB/s), built-in load bench, native GPU UI, and 13-tool policy-enforced MCP server.">
+  <meta property="og:description" content="One native Blood API workbench for humans and agents. Edit collections, run concurrent tests and inspect cached responses with 13 MCP tools.">
   <meta property="og:image" content="https://coagula.dev/workbench-macos.png">
   <meta property="og:image:alt" content="Coagula Native GPU API Workbench">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Coagula — Native Blood API Workbench & MCP Server">
-  <meta name="twitter:description" content="10.5 MiB native binary. Zero Electron. 19× faster than jq, built-in load bench, GPU UI, and 13 MCP tools.">
+  <meta name="twitter:description" content="Coagula 0.2.0 combines a native GPU desktop, terminal, CLI, load testing and 13 MCP tools in one Blood executable.">
   <meta name="twitter:image" content="https://coagula.dev/workbench-macos.png">
   <link rel="alternate" type="text/plain" href="https://coagula.dev/llms.txt">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
@@ -82,9 +82,9 @@
       </div>
 
       <div class="wordmark-meta">
-        <span class="pill red">built 100% in blood v0.0.23</span>
+        <span class="pill red">coagula v0.2.0</span>
+        <span class="pill">100% blood v0.0.23</span>
         <span class="pill">zero electron</span>
-        <span class="pill">zero gc pauses</span>
         <span class="pill">zero 3rd-party deps</span>
       </div>
 
@@ -92,42 +92,42 @@
         an <mark class="ink-stamp">UNREASONABLY FAST</mark> api workbench for
         <mark class="ink-stamp v2">HUMANS</mark> and <mark class="ink-stamp v3">AGENTS</mark>.
         <mark class="ink-stamp v4">10.5 MiB</mark> native binary.
-        <mark class="ink-stamp">205K REQ/S</mark> sharded bench,
-        <mark class="ink-stamp v2">1.9 GiB/S</mark> zero-dom json &amp;
+        <mark class="ink-stamp">203K REQ/S</mark> sharded bench,
+        <mark class="ink-stamp v2">1.86 GiB/S</mark> json scan &amp;
         <mark class="ink-stamp v3">13 MCP TOOLS</mark>.
       </p>
 
       <p class="hero-sub">
-        one single executable replaces postman, curl, jq schema scripts, oha load tests, staging-vs-prod diffing, race-condition scripts, and ad-hoc mcp glue — with structural secret redaction built into the core.
+        share one collection across the desktop, terminal and your coding agent. send once via mcp, then inspect the cached response offline. <a href="#fast">see the M4 Max benchmarks</a>.
       </p>
 
       <!-- Dual Human / Agent Quickstart -->
       <div class="qs-shell">
         <div class="qs-bar">
-          <div class="qs-tabs" role="tablist">
-            <button type="button" class="tab-btn active" data-qs="human" role="tab" aria-selected="true">for humans (cli + gpu ui)</button>
-            <button type="button" class="tab-btn" data-qs="agent" role="tab" aria-selected="false">for coding agents (mcp)</button>
+          <div class="qs-tabs" role="group" aria-label="Quick start">
+            <button type="button" class="tab-btn active" data-qs="human" aria-pressed="true">cli + desktop</button>
+            <button type="button" class="tab-btn" data-qs="agent" aria-pressed="false">agents + mcp</button>
           </div>
           <button type="button" class="copy-btn" id="qs-copy">copy</button>
         </div>
-        <pre class="qs-code" id="qs-code"></pre>
+        <pre class="qs-code" id="qs-code" aria-live="polite"></pre>
       </div>
 
       <div class="hero-metrics">
         <div class="hm-item">
-          <span class="hm-val red">19×</span>
-          <span class="hm-lbl">faster than C jq on 20 MiB JSON</span>
+          <span class="hm-val red">18.5×</span>
+          <span class="hm-lbl">as fast as jq on the JSON fixture</span>
         </div>
         <div class="hm-item">
           <span class="hm-val red">1.41×</span>
-          <span class="hm-lbl">faster than xh on a single HTTP GET</span>
+          <span class="hm-lbl">as fast as xh on one local HTTP GET</span>
         </div>
         <div class="hm-item">
           <span class="hm-val">10.53 MiB</span>
           <span class="hm-lbl">CLI + Metal GUI + TUI + MCP + SQLite</span>
         </div>
         <div class="hm-item">
-          <span class="hm-val">4.11 ms</span>
+          <span class="hm-val">4.52 ms</span>
           <span class="hm-lbl">cli startup on an apple m4 max</span>
         </div>
       </div>
@@ -174,20 +174,20 @@
           <span class="rail-kicker">01 // measured on real metal</span>
           <h2>stupidly fast</h2>
           <p>
-            numbers are grouped by platform; within each, everything was measured interleaved on one machine against release builds of <strong>Rust oha</strong>, <strong>Rust xh</strong>, <strong>C jq</strong>, and <strong>C curl</strong>. no synthetic hand-waving.
+            medians from interleaved runs on the same machine for each platform. macOS uses v0.2.0. the windows i9-14900K results come from the previous build using the same local C fixture. see the <a href="https://github.com/Siyfion/coagula#benchmarks">benchmark methods</a>.
           </p>
           <div class="rail-pills" id="bench-tabs">
             <button type="button" class="rail-pill active" data-bench="json">
-              <span>20 MiB JSON shape</span>
-              <span class="badge" data-badge="json">19× jq</span>
+              <span>19.46 MiB JSON shape</span>
+              <span class="badge" data-badge="json">18.5× jq</span>
             </button>
             <button type="button" class="rail-pill" data-bench="load">
               <span>concurrent load bench</span>
-              <span class="badge" data-badge="load">205k/s</span>
+              <span class="badge" data-badge="load">203k/s</span>
             </button>
             <button type="button" class="rail-pill" data-bench="get">
               <span>single HTTP GET</span>
-              <span class="badge" data-badge="get">4.60 ms</span>
+              <span class="badge" data-badge="get">4.83 ms</span>
             </button>
             <button type="button" class="rail-pill" data-bench="size">
               <span>binary footprint</span>
@@ -200,7 +200,7 @@
           <div class="os-switcher">
             <div class="qs-tabs" id="bench-os-tabs">
               <button type="button" class="tab-btn active" data-bench-os="macos">macOS · M4 Max</button>
-              <button type="button" class="tab-btn" data-bench-os="windows">Windows x86-64</button>
+              <button type="button" class="tab-btn" data-bench-os="windows">Windows · earlier build</button>
             </div>
           </div>
           <div class="stage-card">
@@ -211,7 +211,7 @@
             <div class="bench-list" id="bench-list"></div>
             <div class="bench-footnote">
               <span id="bench-note"></span>
-              <span>reproduce: <code id="bench-repro"></code></span>
+              <span>run <code id="bench-repro"></code></span>
             </div>
           </div>
         </div>
@@ -223,14 +223,14 @@
       <div class="bs-band-inner">
         <div class="bs-rail">
           <span class="rail-kicker">02 // zero-dom cursor</span>
-          <h2>20 mb → 312 bytes</h2>
+          <h2>20 mb → 238 bytes</h2>
           <p>
-            a 20 megabyte response stalls electron clients and detonates an agent's context window. coagula scans raw UTF-8 bytes in a single pass at <strong>1.9 GiB/s</strong> — sampling 8 array items to detect optional (<code>?</code>) and nullable (<code>| null</code>) fields.
+            see the structure of 150,000 records in <strong>238 bytes</strong>. <code>--no-samples</code> omits example values. the scanner samples up to eight elements per array to infer optional (<code>?</code>) and nullable (<code>| null</code>) fields.
           </p>
           <div class="rail-pills" id="shape-tabs">
             <button type="button" class="rail-pill active" data-shape="shape">
-              <span>coagula --shape</span>
-              <span class="badge">312 B</span>
+              <span>coagula shape</span>
+              <span class="badge">238 B</span>
             </button>
             <button type="button" class="rail-pill" data-shape="inspect">
               <span>coagula_inspect</span>
@@ -262,7 +262,7 @@
           <span class="rail-kicker">03 // metal · d3d12 · vulkan</span>
           <h2>native gpu ui</h2>
           <p>
-            not a webview. not electron. rendered directly on your GPU with blood's native <code>pkg/ui</code>, flush obsidian hairlines, mutation-driven frame caches, and <strong>97.9 MiB RSS</strong>.
+            an obsidian and crimson workbench drawn with Blood’s native UI. scroll long header lists, paste a curl command into the URL bar and extract JSON paths without leaving the response.
           </p>
           <p>
             need to stay in ssh or tmux? run <code>coagula tui</code> for the matching truecolor terminal workbench.
@@ -285,7 +285,7 @@
                 <span class="tl r"></span><span class="tl y"></span><span class="tl g"></span>
               </div>
               <span id="ui-chrome-title">COAGULA — Blood API Workbench (Metal)</span>
-              <span id="ui-rss">97.9 MiB RSS</span>
+              <span id="ui-version">v0.2.0</span>
             </div>
             <div class="ui-img-wrap">
               <img id="ui-shot" src="./workbench-macos.png" alt="Coagula Native GPU Desktop Workbench running public_apis.coag.toml with GitHub, GitLab, Cloudflare, and Vercel endpoints">
@@ -294,20 +294,20 @@
 
           <div class="ui-features">
             <div class="ui-feat">
-              <strong><span data-mod>⌘</span>K Palette</strong>
-              <span>Fuzzy jump to any endpoint or action in one keystroke.</span>
+              <strong><span data-mod>⌘</span>K Commands</strong>
+              <span>Find a request or action. Use <span data-mod>⌘</span>L to focus the URL.</span>
             </div>
             <div class="ui-feat">
               <strong>Safe <span data-mod>⌘</span>S Save</strong>
-              <span>Writes <code>.coag.toml</code> preserving <code>env:VAR</code> references.</span>
+              <span>Keeps <code>env:VAR</code> references and repeated headers. Checks names and GraphQL variables.</span>
             </div>
             <div class="ui-feat">
               <strong>Per-Request State</strong>
-              <span>Edits &amp; response snapshots stay isolated per endpoint.</span>
+              <span>Switch requests without losing draft fields, comparison settings or results.</span>
             </div>
             <div class="ui-feat">
-              <strong>Shared SQLite Bus</strong>
-              <span>See requests fired by CLI or MCP right in the sidebar.</span>
+              <strong>Shared history</strong>
+              <span>See MCP and CLI requests in the sidebar. Use <code>--save-history</code> in the CLI.</span>
             </div>
           </div>
         </div>
@@ -321,7 +321,7 @@
           <span class="rail-kicker">04 // structured concurrency</span>
           <h2>bench, race &amp; diff</h2>
           <p>
-            8 sharded event loops push <strong>205k req/s</strong> on an M4 Max and <strong>690k req/s</strong> on an i9-14900K (Windows). <code>std.sync.Barrier</code> synchronizes bursts to expose double-spend &amp; idempotency bugs. <code>all { }</code> diffs staging against prod in parallel.
+            measure throughput and tail latency, compare responses across deployments or test idempotency with a synchronized burst. run load and mutation tests only against targets you control.
           </p>
           <div class="rail-pills" id="conc-tabs">
             <button type="button" class="rail-pill active" data-conc="bench">
@@ -352,7 +352,7 @@
           <span class="rail-kicker">05 // 13-tool native mcp</span>
           <h2>agent native</h2>
           <p>
-            designed so coding agents stop burning 100k tokens on raw curl dumps — and stop leaking credentials or hitting cloud metadata endpoints.
+            send once, check the status, then pass the <code>response_id</code> to <code>coagula_inspect</code>. get a shape without samples, extract specific fields or resume a slice at <code>next_offset</code>. see the <a href="./llms.txt">agent guide</a>.
           </p>
           <div class="rail-pills" id="mcp-demo-tabs">
             <button type="button" class="rail-pill active" data-mcp="redact">
@@ -381,17 +381,18 @@
 
           <div class="mcp-grid">
             <div class="mcp-card"><code>coagula_request</code><p>Policy-checked HTTP/HTTPS returning <code>response_id</code> + compact shape/extract.</p></div>
-            <div class="mcp-card"><code>coagula_inspect</code><p>Zero-network offline drill-down: batch extract (<code>[*]</code>, <code>[-1]</code>), search, slice.</p></div>
-            <div class="mcp-card"><code>coagula_run_saved</code><p>Run named <code>.coag.toml</code> requests with automatic pre-truncation redaction.</p></div>
-            <div class="mcp-card"><code>coagula_bench</code><p>Policy-bounded concurrent load test with exact percentiles &amp; p99-capped histogram.</p></div>
+            <div class="mcp-card"><code>coagula_inspect</code><p>Read cached shapes, headers and slices. Search or extract up to 32 paths within one byte budget.</p></div>
+            <div class="mcp-card"><code>coagula_run_saved</code><p>Check placeholders and environment variables before sending a saved request.</p></div>
+            <div class="mcp-card"><code>coagula_bench</code><p>Measure throughput, status counts and <code>latency_us</code> percentiles within policy limits.</p></div>
             <div class="mcp-card"><code>coagula_race</code><p><code>std.sync.Barrier</code> burst hunter clustering response equivalence classes.</p></div>
             <div class="mcp-card"><code>coagula_workflow_run</code><p>Multi-step API workflows chaining secret tokens in-engine with assertions &amp; retries.</p></div>
             <div class="mcp-card"><code>coagula_diff</code><p>Parallel staging-vs-prod JSON diff with auth headers &amp; <code>ignore_fields</code>.</p></div>
             <div class="mcp-card"><code>coagula_graphql</code><p>GraphQL queries/mutations with JSON escaping, vars check &amp; error surfacing.</p></div>
             <div class="mcp-card"><code>coagula_graphql_introspect</code><p>Compact <code>__schema</code> / <code>__type</code> explorer without 2 MB raw dumps.</p></div>
             <div class="mcp-card"><code>coagula_history</code><p>Query shared WAL SQLite history across CLI, Desktop UI, and MCP.</p></div>
-            <div class="mcp-card"><code>coagula_list_collection</code><p>List saved requests &amp; env names without ever revealing secret values.</p></div>
-            <div class="mcp-card"><code>coagula_shape</code><p>Zero-DOM single-pass JSON schema summary from raw JSON strings.</p></div>
+            <div class="mcp-card"><code>coagula_list_collection</code><p>Choose an <code>env</code> and check <code>needs_vars</code> before sending.</p></div>
+            <div class="mcp-card"><code>coagula_shape</code><p>Summarize JSON text. Use <code>show_samples: false</code> to omit example values.</p></div>
+            <div class="mcp-card"><code>coagula_import_curl</code><p>Parse a curl command offline and mask common credentials.</p></div>
           </div>
         </div>
       </div>
@@ -404,7 +405,7 @@
           <span class="rail-kicker">06 // zero cloud lock-in</span>
           <h2>git-native toml</h2>
           <p>
-            collections live right inside your repository as clean <code>.coag.toml</code> files. paste any <code>curl</code> command on the right to see Coagula convert it live.
+            preview common <code>curl</code> flags locally with sample data. use placeholders for credentials. the full converter ships in <code>coagula import curl</code> and the desktop URL bar.
           </p>
         </div>
 
@@ -418,12 +419,12 @@
             </div>
             <div class="conv-grid">
               <div>
-                <div class="stage-sub" style="margin-bottom:6px">input: curl command (editable)</div>
+                <label for="curl-in" class="stage-sub">curl command (editable)</label>
                 <textarea id="curl-in" class="conv-textarea" spellcheck="false"></textarea>
               </div>
               <div>
                 <div class="stage-sub" style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">
-                  <span>output: .coag.toml</span>
+                  <span>.coag.toml preview</span>
                   <button type="button" class="copy-btn" id="toml-copy">copy toml</button>
                 </div>
                 <pre id="toml-out" class="conv-out"></pre>
@@ -441,7 +442,7 @@
           <span class="rail-kicker">07 // one binary</span>
           <h2>get coagula</h2>
           <p>
-            build from source with the <strong>Blood v0.0.23</strong> toolchain in under 30 seconds — zero third-party packages, 27 locked first-party Blood std/pkg modules.
+            build v0.2.0 with <strong>Blood v0.0.23</strong>. the application uses 27 locked first-party Blood modules. tests need local loopback access.
           </p>
         </div>
 
@@ -457,7 +458,7 @@
 <span class="prompt">$</span> blood build coagula.main -o coagula
 <span class="prompt">$</span> ./coagula ui collections/public_apis.coag.toml</pre>
             <div class="notice-box">
-              <strong>honest pre-alpha note:</strong> Blood's <code>pkg/tls</code> and <code>std.crypto</code> are early pre-alpha and unaudited. Treat Coagula as a developer &amp; local/staging API workbench rather than an audited production security boundary.
+              <strong>Development and staging</strong> · Blood's TLS and cryptography libraries are pre-alpha and unaudited. Review sensitive data before sharing it with an agent.
             </div>
           </div>
         </div>
@@ -479,6 +480,6 @@
     </div>
   </footer>
 
-  <script src="./app.js?v=5"></script>
+  <script src="./app.js?v=6"></script>
 </body>
 </html>

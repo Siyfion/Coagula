@@ -5,3 +5,11 @@ test "cli help_text renders brand header" {
     assert txt.contains("COAGULA")
     assert txt.contains("MCP Server")
 }
+
+test "machine output caps the UTF-8 payload and keeps a valid envelope" {
+    let resp = coagula.core.ResponseData { status: 404u16, size_bytes: 4u64 }
+    let capped = std.json.decode<CliJsonResponse>(json_response(resp, "éé", 3u64))?
+    assert capped.status == 404u16 && capped.size_bytes == 4u64
+    assert capped.body == "é" && capped.truncated == .Some(true)
+    assert !json_response(resp, "éé", 4u64).contains("truncated")
+}

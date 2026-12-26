@@ -45,7 +45,7 @@ pub struct WorkbenchState {
     /// The response pretty-printed once when it arrives, not on every redraw.
     pub body_lines: Vec<str> = [],
     pub last_bench: Option<coagula.core.BenchReport> = .None,
-    pub status_line: str = "READY  |  Press SEND or BENCH 100x",
+    pub status_line: str = "j/k Requests   Enter Send   b Bench 100×   1–5 Tabs   e Env   q Quit",
     pub secrets_redacted: u64 = 0u64,
 }
 
@@ -74,9 +74,12 @@ priv fn pretty_lines(resp: coagula.core.ResponseData) -> Vec<str> {
     let raw = resp.body_text()
     let pretty = try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw }
     let out: Vec<str> = []
-    for line in pretty.lines() {
-        if out.len() == 80u64 { break }
-        out.push(line.clone())
+    let bytes: [u8] = pretty
+    let at = 0u64
+    while at < bytes.len() && out.len() < 80u64 {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        out.push(pretty[start..end].clone())
     }
     out
 }
@@ -147,6 +150,15 @@ pub fn blood_tui_theme() -> tui.Theme {
     }
 }
 
+priv fn clear_results(mut s: WorkbenchState) {
+    s.last_response = .None
+    s.last_shape = ""
+    s.body_lines = []
+    s.last_bench = .None
+    s.secrets_redacted = 0u64
+    s.status_line = "Ready"
+}
+
 pub fn apply_msg(
     mut s: WorkbenchState,
     msg: WorkbenchMsg,
@@ -154,6 +166,7 @@ pub fn apply_msg(
     match msg {
         .SelectRequest { idx } => {
             if idx < s.collection.requests.len() {
+                if s.active_req != s.collection.requests[idx] { clear_results(mut s) }
                 s.selected_idx = idx
                 s.active_req = s.collection.requests[idx].clone()
                 s.status_line = "SELECTED  ${s.active_req.method.as_str()} ${s.active_req.url}"
@@ -162,10 +175,12 @@ pub fn apply_msg(
         }
         .CycleMethod => {
             s.active_req.method = next_method(s.active_req.method)
+            clear_results(mut s)
             false
         }
         .NextEnv => {
-            if s.collection.envs.len() > 0u64 {
+            if s.collection.envs.len() > 1u64 {
+                clear_results(mut s)
                 s.env_idx = (s.env_idx + 1u64) % s.collection.envs.len()
             }
             false
@@ -183,6 +198,7 @@ pub fn apply_msg(
                 e => {
                     s.status_line = "FAILED  |  ${e.describe()}"
                     // The old response is not what this request returns now.
+                    s.secrets_redacted = 0u64
                     s.last_response = .None
                     s.last_shape = ""
                     s.body_lines = []

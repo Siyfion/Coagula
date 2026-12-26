@@ -62,3 +62,18 @@ test "tui sends paths to the collection's base_url and clears the old response w
         assert state.status_line.starts_with("FAILED")
     }
 }
+
+test "changing targets never displays another request's results" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(tui_stub()) } {
+        let state = WorkbenchState.from_collection(demo_collection())
+        let _ = apply_msg(mut state, .SendRequest)
+        assert state.last_response.is_some()
+        let _ = apply_msg(mut state, .SelectRequest { idx: 1u64 })
+        assert state.last_response.is_none() && state.body_lines.is_empty()
+        assert state.last_shape == "" && state.secrets_redacted == 0u64
+        let raw = std.bytes.Bytes.new()
+        for i in 0..200u64 { raw.push_str("é$i\r\n") }
+        let lines = pretty_lines(coagula.core.ResponseData { body: raw.into_vec() })
+        assert lines.len() == 80u64 && lines[79] == "é79"
+    }
+}

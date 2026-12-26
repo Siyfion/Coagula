@@ -57,20 +57,20 @@ pub fn run_race(
     ignore_fields: [str],
 ) -> RaceReport needs { http.Client, std.tasks.Tasks } {
     let n = if burst_size < 2u64 { 2u64 } else { burst_size }
+    let bad_request = ""
+    let req_opt: Option<http.ClientRequest> = try {
+        .Some(to_client_request(spec)?)
+    } catch {
+        e => {
+            bad_request = e.describe()
+            .None
+        }
+    }
     let barrier = std.sync.Barrier.new(n)
     let implicit_secrets = coagula.core.extract_request_secrets(spec)
     let t_wall_start = std.perf.now_ns()
 
     let samples = std.tasks.for_n_bounded<RaceSample>(n, n) { _i =>
-        let bad_request = ""
-        let req_opt: Option<http.ClientRequest> = try {
-            .Some(to_client_request(spec)?)
-        } catch {
-            e => {
-                bad_request = e.describe()
-                .None
-            }
-        }
         // Synchronize all N workers right before issuing the HTTP call
         let _ = barrier.wait()
         if req_opt is .Some(req) {
@@ -108,7 +108,7 @@ pub fn run_race(
                 latency_ns: 0u64,
                 normalized_sig: "",
                 sample_body: "",
-                error: bad_request,
+                error: bad_request.clone(),
             }
         }
     }
@@ -122,7 +122,7 @@ pub fn run_race(
     let success_2xx_count: u64 = 0u64
     let first_error = ""
 
-    for s in samples {
+    for s in move samples {
         if !s.ok {
             transport_errors += 1u64
             if first_error.len() == 0u64 {
@@ -148,11 +148,11 @@ pub fn run_race(
             false
         }
         if !matched {
-            class_sigs.push(s.normalized_sig.clone())
+            class_sigs.push(s.normalized_sig)
             classes.push(RaceOutcomeClass {
                 status: s.status,
                 count: 1u64,
-                sample_body: s.sample_body.clone(),
+                sample_body: s.sample_body,
                 min_latency_ns: s.latency_ns,
                 max_latency_ns: s.latency_ns,
             })

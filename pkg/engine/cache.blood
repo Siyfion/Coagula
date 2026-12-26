@@ -14,7 +14,7 @@ pub struct CachedEntry {
     pub response: coagula.core.ResponseData,
 }
 
-/// Bounded in-memory LRU cache of pre-scrubbed HTTP responses so AI agents can
+/// Bounded in-memory FIFO cache of pre-scrubbed HTTP responses so AI agents can
 /// inspect, search, slice, or batch-extract fields offline (`coagula_inspect`)
 /// without paying repeated network round-trips or mutating APIs twice.
 pub struct ResponseCache {
@@ -109,21 +109,24 @@ pub struct SearchHit {
 pub struct SearchHits {
     pub hits: Vec<SearchHit>,
     pub total: u64,
+    pub clipped: bool = false,
 }
 
 const HIT_CONTEXT: u64 = 60u64
 
 /// Case-insensitive search over a cached body. Minified JSON is a single line, so each match comes
 /// with the text around it and its byte offset rather than a line number.
-pub fn search_response(body: str, pattern: str, max_hits: u64 = 25u64) -> SearchHits {
+pub fn search_response(body: str, pattern: str, max_hits: u64 = 25u64, max_bytes: u64 = 65536u64) -> SearchHits {
     let hits: Vec<SearchHit> = []
     let total: u64 = 0u64
     let b: [u8] = body
     let from: u64 = 0u64
+    let remaining = max_bytes
+    let clipped = false
     while pattern.len() > 0u64 && from + pattern.len() <= b.len() {
         let at = try { std.text.find_fold_from(body, pattern, from)? } catch { std.NotFound { .. } => break }
         total += 1u64
-        if hits.len() < max_hits {
+        if hits.len() < max_hits && remaining > 0u64 {
             let start = if at > HIT_CONTEXT { at - HIT_CONTEXT } else { 0u64 }
             while start < at && (b[start] & 192u8) == 128u8 {
                 start += 1u64
@@ -135,28 +138,47 @@ pub fn search_response(body: str, pattern: str, max_hits: u64 = 25u64) -> Search
             while end < b.len() && (b[end] & 192u8) == 128u8 {
                 end += 1u64
             }
-            hits.push(SearchHit { offset: at, text: (std.text.from_utf8_slice(b[start..end]) ?? "").trim() })
+            if end - start > remaining {
+                clipped = true
+                // Keep the match visible even if its leading context would exhaust the budget.
+                let room = remaining - std.num.min(remaining, pattern.len())
+                start = at - std.num.min(at - start, room / 2u64)
+                while start < at && !body.is_char_boundary(start) { start += 1u64 }
+                end = body.floor_char_boundary(std.num.min(end, start + remaining))
+            }
+            remaining -= end - start
+            hits.push(SearchHit { offset: at, text: body[start..end].clone() })
         }
         from = at + pattern.len()
     }
-    SearchHits { hits, total }
+    SearchHits { hits, total, clipped }
 }
 
-/// Returns a UTF-8-safe byte window `(slice, has_more)` from a cached response body.
-pub fn slice_response_text(body: str, offset: u64, length: u64) -> (str, bool) {
-    let b: [u8] = body
+/// Byte window and its actual aligned start and end, for resumable inspection.
+pub struct TextWindow {
+    pub text: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+pub fn response_window(b: [u8], offset: u64, length: u64) -> TextWindow {
     if offset >= b.len() {
-        return ("", false)
+        return TextWindow { text: "", start: b.len(), end: b.len() }
     }
     let start = offset
     while start < b.len() && (b[start] & 192u8) == 128u8 {
         start += 1u64
     }
     let lim = if length == 0u64 { 4096u64 } else { length }
-    let end = if start + lim > b.len() { b.len() } else { start + lim }
+    let end = start + std.num.min(lim, b.len() - start)
     while end > start && end < b.len() && (b[end] & 192u8) == 128u8 {
         end -= 1u64
     }
     let chunk = std.text.from_utf8_slice(b[start..end]) ?? ""
-    (chunk, end < b.len())
+    TextWindow { text: chunk, start, end }
+}
+
+pub fn slice_response_text(body: str, offset: u64, length: u64) -> (str, bool) {
+    let window = response_window(body, offset, length)
+    (window.text, window.end < body.len())
 }

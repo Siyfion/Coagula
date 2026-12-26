@@ -254,3 +254,81 @@ test "vars can fill in a saved request but not replace a secret or move it to an
         assert http.ClientStubCtrl.request_count() == 1u64
     }
 }
+
+priv fn agent_call(mut session: mcp.Session, mut rt: Runtime, id: u64, tool: str, args: str) -> (bool, str) needs {
+    http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, sql.Db,
+} {
+    let msg = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_$tool\",\"arguments\":$args}}"
+    let bytes: [u8] = msg
+    if session.feed(bytes) is .Some(.CallTool { call }) {
+        let res = dispatch_tool_with_runtime(call, mut rt)
+        if res.content[0] is .Text { text } { return (res.is_error(), text.clone()) }
+    }
+    (true, "no text")
+}
+
+test "agent inspection shares a byte budget, resumes on UTF-8 boundaries and makes no requests" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
+        let session = init_test_session()?
+        let rt = Runtime.new(coagula.core.EgressPolicy.mcp_default())
+        let body = r#"{"a":"αβ","b":"abc","c":"xyz"}"#
+        let _ = rt.cache.store(coagula.core.ResponseData { body: std.bytes.of_str(body) })
+        let first = agent_call(mut session, mut rt, 2u64, "inspect", r#"{"op":"slice","offset":6,"length":3,"max_bytes":2}"#)
+        assert !first.0 && first.1.contains("α") && first.1.contains("\"next_offset\":8")
+        let second = agent_call(mut session, mut rt, 3u64, "inspect", r#"{"op":"slice","offset":8,"length":2}"#)
+        assert !second.0 && second.1.contains("β")
+        let small = agent_call(mut session, mut rt, 4u64, "inspect", r#"{"op":"slice","offset":6,"length":1}"#)
+        assert small.0 && small.1.contains("UTF-8")
+        let batch = agent_call(mut session, mut rt, 5u64, "inspect", r#"{"op":"extract","paths":["a","b","c"],"max_bytes":8}"#)
+        assert !batch.0 && batch.1.contains("\"total_bytes\":5") && batch.1.contains("\"omitted_paths\":1")
+        assert !batch.1.contains("abc") && !batch.1.contains("xyz")
+        let hits = agent_call(mut session, mut rt, 6u64, "inspect", r#"{"op":"search","pattern":"ABC","max_bytes":3}"#)
+        assert !hits.0 && hits.1.contains("\"text\":\"abc\"") && hits.1.contains("\"total_matches\":1")
+        let shape = agent_call(mut session, mut rt, 7u64, "inspect", r#"{"show_samples":false}"#)
+        assert !shape.0 && shape.1.contains("str") && !shape.1.contains("αβ")
+        let tiny = agent_call(mut session, mut rt, 8u64, "inspect", r#"{"op":"shape","max_bytes":1}"#)
+        assert !tiny.0 && tiny.1.contains("\"output\":\"{\"") && tiny.1.contains("Shape truncated")
+        let plain = agent_call(mut session, mut rt, 9u64, "shape", r#"{"json":"[1,2]","max_bytes":3}"#)
+        assert !plain.0 && plain.1 == "..."
+        assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}
+
+test "agent responses and offline reads mask server credentials and imported request secrets" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
+        let session = init_test_session()?
+        let rt = Runtime.new(coagula.core.EgressPolicy.mcp_default())
+        let login = agent_call(mut session, mut rt, 2u64, "request", r#"{"method":"POST","url":"https://api.example.com/auth/login","mode":"body"}"#)
+        assert !login.0 && login.1.contains("[REDACTED]") && !login.1.contains("tok_wf")
+        let extract = agent_call(mut session, mut rt, 3u64, "inspect", r#"{"op":"extract","path":"access_token"}"#)
+        assert !extract.0 && extract.1.contains("[REDACTED]") && !extract.1.contains("tok_wf")
+        let slice = agent_call(mut session, mut rt, 4u64, "inspect", r#"{"op":"slice"}"#)
+        assert !slice.0 && slice.1.contains("user_id") && !slice.1.contains("tok_wf")
+        let imported = agent_call(mut session, mut rt, 5u64, "import_curl", r#"{"command":"curl https://api.example.com/?apiKey=hidden_url -H 'Authorization: Bearer hidden_token' -d '{\"password\":\"hidden_pw\"}'"}"#)
+        assert !imported.0 && imported.1.contains("[REDACTED]") && !imported.1.contains("hidden_")
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "agent preflight uses the selected environment before sending any request" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let file = "${dir.path()}/agent.coag.toml"
+        let src = "name = \"c\"\nbase_url = \"https://api.example.com/{{TEAM}}\"\n[env.dev]\nID = \"42\"\n[env.prod]\nID = \"42\"\nTEAM = \"x\"\nKEY = \"secret:hidden\"\n[[request]]\nname = \"user\"\nmethod = \"POST\"\nurl = \"/users\"\nbody = \"{{ID}}\"\n[request.headers]\nX-Key = \"{{KEY}}\"\n"
+        std.sys.Fs.write(file, std.bytes.of_str(src))?
+        let policy = coagula.core.EgressPolicy.mcp_default()
+        policy.workspace_roots = [dir.path().clone()]
+        let session = init_test_session()?
+        let rt = Runtime.new(policy)
+        let dev = agent_call(mut session, mut rt, 2u64, "list_collection", "{\"file\":\"$file\",\"env\":\"dev\"}")
+        assert !dev.0 && dev.1.contains("\"needs_vars\":[\"TEAM\",\"KEY\"]")
+        let prod = agent_call(mut session, mut rt, 3u64, "list_collection", "{\"file\":\"$file\",\"env\":\"prod\"}")
+        assert !prod.0 && !prod.1.contains("needs_vars") && !prod.1.contains("hidden")
+        let bad = agent_call(mut session, mut rt, 4u64, "run_saved", "{\"file\":\"$file\",\"env\":\"dev\",\"request\":\"user\",\"vars\":{\"TEAM\":\"x\"}}")
+        assert bad.0 && bad.1.contains("KEY") && bad.1.contains("Nothing was sent")
+        let race = agent_call(mut session, mut rt, 5u64, "race", r#"{"url":"https://api.example.com/","burst_size":1}"#)
+        let bench = agent_call(mut session, mut rt, 6u64, "bench", r#"{"url":"https://api.example.com/","requests":0}"#)
+        assert race.0 && bench.0 && http.ClientStubCtrl.request_count() == 0u64
+    }
+}

@@ -245,25 +245,32 @@ pub fn redact_secrets(text: str, secrets: [str]) -> str {
     redact_with_needles(text, needles.view_of())
 }
 
+/// Match from the end without allocating a normalized copy of every field name.
+priv fn has_suffix(name: [u8], suffix: str) -> bool {
+    let i = name.len()
+    let tail: [u8] = suffix
+    let at = tail.len()
+    while at > 0u64 {
+        if i == 0u64 { return false }
+        i -= 1u64
+        let c = name[i]
+        if c == 45u8 || c == 95u8 { continue }
+        at -= 1u64
+        let lower = if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+        if lower != tail[at] { return false }
+    }
+    true
+}
+
 /// Whether a JSON key or query parameter usually holds a credential (`access_token`, `apiKey`,
 /// `client-secret`), and not paging state such as `next_page_token`.
 priv fn is_credential_name(name: [u8]) -> bool {
-    let norm = std.bytes.Bytes.with_capacity(name.len())
-    for c in name {
-        if c >= 65u8 && c <= 90u8 {
-            norm.push_byte(c + 32u8)
-        } else if c != 45u8 && c != 95u8 {
-            norm.push_byte(c)
-        }
+    if name.len() < 5u64 { return false }
+    if has_suffix(name, "token") {
+        return !has_suffix(name, "pagetoken") && !has_suffix(name, "continuationtoken")
     }
-    let n = norm.into_str() ?? ""
-    if n.ends_with("pagetoken") || n.ends_with("continuationtoken") {
-        return false
-    }
-    for suffix in ["token", "secret", "password", "passwd", "passphrase", "apikey", "accesskey", "privatekey", "authorization", "credential", "credentials", "signature"] {
-        if n.ends_with(suffix) {
-            return true
-        }
+    for suffix in ["secret", "password", "passwd", "passphrase", "apikey", "accesskey", "privatekey", "authorization", "credential", "credentials", "signature"] {
+        if name.len() >= suffix.len() && has_suffix(name, suffix) { return true }
     }
     false
 }
@@ -287,36 +294,54 @@ priv fn json_string_end(b: [u8], at: u64) -> u64 {
 /// Replaces string values under credential-like JSON keys. Works on text that was cut off, so it
 /// can be used on previews. Text that is not JSON comes back unchanged.
 pub fn redact_credential_fields(text: str) -> str {
-    let b: [u8] = text
+    if redact_credential_bytes(text) is .Some(bytes) {
+        return std.text.from_utf8(bytes) ?? "[REDACTED]"
+    }
+    text.clone()
+}
+
+/// The common case has no credential fields. Keep the original body then.
+pub fn redact_credential_bytes(b: [u8]) -> Option<Vec<u8>> {
     let n = b.len()
-    let out = std.bytes.Bytes.with_capacity(n)
+    let out = std.bytes.Bytes.new()
     let from: u64 = 0u64
     let i: u64 = 0u64
     while i < n {
-        i = std.bytes.find_byte(b, i, n, 34u8)
-        if i >= n {
-            break
+        // Only inspect keys before a colon followed by a string. Colons inside a
+        // string cannot be followed by an unescaped opening quote in valid JSON.
+        let colon = std.bytes.find_byte(b, i, n, 58u8)
+        if colon == n { break }
+        i = colon + 1u64
+        while i < n && std.bytes.is_space(b[i]) { i += 1u64 }
+        if i == n || b[i] != 34u8 { continue }
+        let end = colon
+        while end > from && std.bytes.is_space(b[end - 1u64]) { end -= 1u64 }
+        if end <= from || b[end - 1u64] != 34u8 { continue }
+        end -= 1u64
+        let start = end
+        let escaped = false
+        while start > from && b[start - 1u64] != 34u8 {
+            start -= 1u64
+            if b[start] == 92u8 { escaped = true }
         }
-        let key_end = json_string_end(b, i)
-        let j = key_end
-        while j < n && std.bytes.is_space(b[j]) { j += 1u64 }
-        if j >= n || b[j] != 58u8 {
-            i = key_end
-            continue
-        }
-        j += 1u64
-        while j < n && std.bytes.is_space(b[j]) { j += 1u64 }
-        if j < n && b[j] == 34u8 && is_credential_name(b[(i + 1u64)..(key_end - 1u64)]) {
-            out.push_bytes(b[from..j])
-            out.push_str("\"[REDACTED]\"")
-            i = json_string_end(b, j)
-            from = i
+        if start <= from { continue }
+        let sensitive = if escaped {
+            let raw = std.text.from_utf8_slice(b[(start - 1u64)..(end + 1u64)]) ?? ""
+            let key = std.json.decode<str>(raw) ?? ""
+            is_credential_name(key)
         } else {
-            i = j
+            is_credential_name(b[start..end])
+        }
+        if sensitive {
+            out.push_bytes(b[from..i])
+            out.push_str("\"[REDACTED]\"")
+            i = json_string_end(b, i)
+            from = i
         }
     }
+    if from == 0u64 { return .None }
     out.push_bytes(b[from..n])
-    out.into_str() ?? text.clone()
+    .Some(out.into_vec())
 }
 
 /// Replaces the values of credential-like query parameters in a URL.

@@ -163,16 +163,16 @@ test "graphql edits are what gets sent and saved" {
         assert selected(s).body.contains("\"operationName\":\"Old\"")
         assert s.any_dirty
         on_desktop(mut s, .UpdateGqlVars { text: "{\"n\":" }, mut cmds)
-        assert s.gql_error.len() > 0u64
+        assert s.slots[s.selected_idx].gql_error.len() > 0u64
         on_desktop(mut s, .Send, mut cmds)
         assert s.busy is .None
         on_desktop(mut s, .UpdateGqlVars { text: "{\"n\":1}" }, mut cmds)
-        assert s.gql_error == ""
+        assert s.slots[s.selected_idx].gql_error == ""
         on_desktop(mut s, .SelectRequest { idx: 0u64 }, mut cmds)
-        assert s.gql_query == ""
+        assert s.slots[s.selected_idx].gql_query == ""
         assert s.req_tab != .GraphQl
         on_desktop(mut s, .SelectRequest { idx: 3u64 }, mut cmds)
-        assert s.gql_query == "query Old { b }"
+        assert s.slots[s.selected_idx].gql_query == "query Old { b }"
     }
 }
 
@@ -223,8 +223,11 @@ test "renaming a request carries over to the workflows that run it" {
         // Passing through another request's name while typing must not tie the two together.
         on_desktop(mut s, .UpdateName { text: "health" }, mut cmds)
         assert selected_name_clashes(s)
-        on_desktop(mut s, .UpdateName { text: "people" }, mut cmds)
+        assert !save_collection(mut s)
+        assert s.notice.contains("Rename")
+        on_desktop(mut s, .UpdateName { text: " people " }, mut cmds)
         on_desktop(mut s, .SelectRequest { idx: 1u64 }, mut cmds)
+        assert s.collection.requests[0].name == "people"
         assert s.collection.workflows[0].steps[0].request == "people"
         on_desktop(mut s, .UpdateName { text: "" }, mut cmds)
         on_desktop(mut s, .SelectRequest { idx: 0u64 }, mut cmds)
@@ -291,7 +294,8 @@ test "filtering searches every line, not just the ones drawn" {
         let cmds = ui.Cmds<DesktopMsg>.new()
         let text = std.bytes.Bytes.with_capacity(65536u64)
         for i in 0..2000u64 { text.push_str(if i == 1900u64 { "needle\n" } else { "hay $i\n" }) }
-        s.slots[0].snap.lines = code_lines(text.to_str()?, true)
+        s.slots[0].snap.pretty = text.to_str()?
+        s.slots[0].snap.lines = code_lines(s.slots[0].snap.pretty)
         on_desktop(mut s, .UpdateFindQuery { text: "NEEDLE" }, mut cmds)
         assert s.find_hits.len() == 1u64
         assert s.find_hits[0] == 1900u64
@@ -376,5 +380,104 @@ test "Cmd (Ctrl on Windows/Linux) shortcuts drive the workbench" {
             },
         )
         assert s.active_tab == .Shape
+    }
+}
+
+test "drafts stay with their request and invalid GraphQL cannot run an old body" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let s = DesktopState.from_collection(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .UpdateHeaderVal { text: "pending" }, mut cmds)
+        on_desktop(mut s, .UpdateParamKey { text: "page" }, mut cmds)
+        on_desktop(mut s, .UpdateDiffUrl { text: "/stage" }, mut cmds)
+        on_desktop(mut s, .UpdateGqlVars { text: "{" }, mut cmds)
+        assert s.any_dirty
+        on_desktop(mut s, .SelectRequest { idx: 1u64 }, mut cmds)
+        assert s.slots[1].new_hdr_val == "" && s.slots[1].new_param_key == ""
+        assert s.slots[1].diff_url == "" && s.slots[1].gql_error == ""
+        assert !save_collection(mut s)
+        assert s.selected_idx == 0u64 && s.slots[0].gql_vars == "{"
+        assert s.slots[0].new_hdr_val == "pending" && s.slots[0].new_param_key == "page"
+        on_desktop(mut s, .SetReqTab { tab: .Headers }, mut cmds)
+        on_desktop(mut s, .RunBench, mut cmds)
+        on_desktop(mut s, .RunDiff, mut cmds)
+        on_desktop(mut s, .Send, mut cmds)
+        assert s.busy.is_none() && s.outbox.is_none()
+        on_desktop(mut s, .UpdateBody { text: r#"{"query":"{ user }"}"# }, mut cmds)
+        assert s.slots[0].gql_query == "{ user }" && s.slots[0].gql_error == ""
+    }
+}
+
+test "short curl paste preserves a long URL and Escape dismisses before cancelling" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let s = DesktopState.from_collection(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .UpdateUrl { text: "curl http://x/" }, mut cmds)
+        assert s.collection.requests[0].url == "http://local/v1/users"
+        assert s.selected_idx == 3u64
+        on_desktop(mut s, .Send, mut cmds)
+        on_desktop(mut s, .TogglePalette, mut cmds)
+        on_desktop(mut s, .CloseOverlays, mut cmds)
+        assert s.busy.is_some() && !s.palette_open
+        on_desktop(mut s, .CloseOverlays, mut cmds)
+        assert s.busy.is_none() && s.cancel_id.is_some()
+        s.extract_result = "obsolete"
+        on_desktop(mut s, .UpdateExtractQuery { text: "id" }, mut cmds)
+        assert s.extract_result == ""
+    }
+}
+
+test "small windows retain an inspector below many headers" {
+    let c = sample()
+    for i in 0..20u64 { c.requests[0].add_header("X-$i", "value") }
+    let s = DesktopState.from_collection(move c)
+    let w = ui.Scene.open<DesktopMsg>(4096, 860.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { st, mut v => draw_desktop(st, mut v) })
+    let workspace = ui.key("root_stack").child("app").child("body_split").child("workspace")
+    let .Some(rect) = w.rect_of(workspace.child("inspector")) else { assert false; return }
+    assert rect.h > 60.0 && rect.w > 400.0
+}
+
+test "line ranges respect CRLF and UTF-8" {
+    let text = "α\r\n  \"key\": \"β\"\n\nlast"
+    let lines = code_lines(text)
+    assert lines.len() == 4u64
+    assert text[lines[0].start..lines[0].end] == "α"
+    assert text[lines[1].split..lines[1].end] == " \"β\""
+    assert lines[2].start == lines[2].end
+    assert text[lines[3].start..lines[3].end] == "last"
+}
+
+test "resolving a rename collision keeps workflow steps attached to the correct requests" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let c = sample()
+        let w = coagula.core.WorkflowSpec { name: "flow" }
+        w.steps.push(coagula.core.WorkflowStep { request: "users" })
+        w.steps.push(coagula.core.WorkflowStep { request: "users_v2" })
+        c.workflows.push(w)
+        let s = DesktopState.from_collection(move c)
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .UpdateName { text: "users_v2" }, mut cmds)
+        on_desktop(mut s, .SelectRequest { idx: 1u64 }, mut cmds)
+        on_desktop(mut s, .UpdateName { text: "users_v3" }, mut cmds)
+        on_desktop(mut s, .SelectRequest { idx: 2u64 }, mut cmds)
+        assert s.collection.workflows[0].steps[0].request == "users_v2"
+        assert s.collection.workflows[0].steps[1].request == "users_v3"
+    }
+}
+
+test "cURL is generated on demand and tracks edits and selection" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let s = DesktopState.from_collection(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .UpdateBody { text: "hello" }, mut cmds)
+        assert s.curl == "" && s.any_dirty
+        on_desktop(mut s, .SetTab { tab: .Curl }, mut cmds)
+        assert s.curl.contains("hello")
+        on_desktop(mut s, .UpdateBody { text: "" }, mut cmds)
+        assert !s.curl.contains("hello") && !s.any_dirty
+        on_desktop(mut s, .SelectRequest { idx: 1u64 }, mut cmds)
+        assert s.curl.contains("/v2/users")
     }
 }

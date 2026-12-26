@@ -10,7 +10,9 @@ priv struct BenchSample {
 
 /// What one worker measured, and why its first failed request failed.
 priv struct Batch {
-    pub samples: Vec<BenchSample> = [],
+    pub latencies: Vec<u64> = [],
+    pub statuses: Vec<coagula.core.StatusCount> = [],
+    pub bytes: u64 = 0u64,
     pub why: str = "",
 }
 
@@ -56,14 +58,24 @@ linear struct OpenBodyEntry {
     pub handle: http.BodyHandle,
 }
 
-priv fn add_status(mut counts: Vec<coagula.core.StatusCount>, status: u16) {
+priv fn add_status(mut counts: Vec<coagula.core.StatusCount>, status: u16, count: u64) {
     for sc in mut counts {
         if sc.status == status {
-            sc.count += 1u64
+            sc.count += count
             return
         }
     }
-    counts.push(coagula.core.StatusCount { status, count: 1u64 })
+    counts.push(coagula.core.StatusCount { status, count })
+}
+
+/// Only successful latencies need one entry per request. An unsent or failed request
+/// contributes to the difference between the requested count and the successful count.
+fn record_sample(mut batch: Batch, sample: BenchSample) {
+    if sample.ok {
+        batch.latencies.push(sample.latency_ns)
+        batch.bytes += sample.bytes
+        add_status(mut batch.statuses, sample.status, 1u64)
+    }
 }
 
 priv fn finalize_bench(
@@ -73,31 +85,19 @@ priv fn finalize_bench(
     wall_ns: u64,
     worker_batches: [Batch],
 ) -> coagula.core.BenchReport {
-    let latencies = Vec.with_capacity<u64>(n)
+    let successes = 0u64
+    for batch in worker_batches { successes += batch.latencies.len() }
+    let latencies = Vec.with_capacity<u64>(successes)
     let statuses: Vec<coagula.core.StatusCount> = []
-    let failed: u64 = 0u64
-    let total_bytes: u64 = 0u64
-    let seen: u64 = 0u64
+    let total_bytes = 0u64
     let first_error = ""
-
     for batch in worker_batches {
         note_failure(mut first_error, batch.why)
-        seen += batch.samples.len()
-        for s in batch.samples {
-            if s.ok {
-                latencies.push(s.latency_ns)
-                total_bytes += s.bytes
-                add_status(mut statuses, s.status)
-            } else {
-                failed += 1u64
-            }
-        }
+        total_bytes += batch.bytes
+        for sc in batch.statuses { add_status(mut statuses, sc.status, sc.count) }
+        for ns in batch.latencies { latencies.push(ns) }
     }
-
-    // A worker that stopped early never sent its share. Those requests failed too.
-    if seen < n {
-        failed += n - seen
-    }
+    let failed = n - successes
     let report = coagula.core.summarize_bench(
         spec.url,
         spec.method.as_str(),
@@ -114,7 +114,7 @@ priv fn finalize_bench(
 
 /// Runs a persistent-worker concurrent load test using Blood's structured concurrency
 /// (`std.tasks.for_n_bounded` with `conc` long-lived workers pulling from an atomic
-/// work counter and reusing a pre-built `http.ClientRequest` per worker).
+/// work counter and reusing one shared `http.ClientRequest`).
 /// Eliminates per-request task allocation overhead while maintaining exact nanosecond
 /// latency percentiles and zero GC jitter.
 pub fn run_bench(
@@ -126,59 +126,37 @@ pub fn run_bench(
     let conc_raw = if concurrency == 0u64 { 1u64 } else { concurrency }
     let workers = if conc_raw > n { n } else { conc_raw }
     let counter = std.sync.Atomic.new<u64>(0u64)
+    let req = try { to_client_request(spec)? } catch {
+        e => return nothing_sent(spec, conc_raw, n, e.describe())
+    }
     let per_worker_hint = (n / workers) + 4u64
     let t_wall_start = std.perf.now_ns()
 
     let worker_batches = std.tasks.for_n_bounded<Batch>(workers, workers) { _w =>
-        let local = Vec.with_capacity<BenchSample>(per_worker_hint)
+        let local = Batch { latencies: Vec.with_capacity<u64>(per_worker_hint) }
         let why = ""
-        let req_opt: Option<http.ClientRequest> = try {
-            .Some(to_client_request(spec)?)
-        } catch {
-            e => {
-                why = e.describe()
-                .None
-            }
-        }
         while true {
             let idx = counter.fetch_add(1u64, .Relaxed)
             if idx >= n {
                 break
             }
-            if req_opt is .Some(req) {
-                let t0 = std.perf.now_ns()
-                let sample = try {
-                    let resp = http.Client.execute(req)?
-                    let t1 = std.perf.now_ns()
-                    BenchSample {
-                        ok: true,
-                        status: resp.status,
-                        latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
-                        bytes: resp.body.len(),
-                    }
-                } catch {
-                    e => {
-                        note_failure(mut why, client_error_reason(e))
-                        let t1 = std.perf.now_ns()
-                        BenchSample {
-                            ok: false,
-                            status: 0u16,
-                            latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
-                            bytes: 0u64,
-                        }
-                    }
+            let t0 = std.perf.now_ns()
+            let resp = try { http.Client.execute(req)? } catch {
+                e => {
+                    note_failure(mut why, client_error_reason(e))
+                    continue
                 }
-                local.push(sample)
-            } else {
-                local.push(BenchSample {
-                    ok: false,
-                    status: 0u16,
-                    latency_ns: 0u64,
-                    bytes: 0u64,
-                })
             }
+            let t1 = std.perf.now_ns()
+            record_sample(mut local, BenchSample {
+                ok: true,
+                status: resp.status,
+                latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
+                bytes: resp.body.len(),
+            })
         }
-        Batch { samples: local, why }
+        local.why = why
+        local
     }
 
     let t_wall_end = std.perf.now_ns()
@@ -228,6 +206,7 @@ priv fn run_reactor_shard(
     raw_addrs: Vec<str>,
     n: u64,
     shard_conc: u64,
+    sample_hint: u64,
     counter: std.sync.Atomic<u64>,
 ) -> Batch needs {
     std.sys.Net,
@@ -235,7 +214,7 @@ priv fn run_reactor_shard(
     std.sys.Poll,
     std.sys.Random,
 } {
-    let local = Vec.with_capacity<BenchSample>((n / shard_conc) + 16u64)
+    let local = Batch { latencies: Vec.with_capacity<u64>(sample_hint) }
     let cfg = http.ClientReactorConfig {
         allow_http: true,
         allow_private_ips: true,
@@ -250,7 +229,7 @@ priv fn run_reactor_shard(
     }
     let core = match move core_res {
         .Ok(c) => c
-        .Err(e) => return Batch { samples: local, why: "could not start: $e" }
+        .Err(e) => return Batch { why: "could not start: $e" }
     }
     let why = ""
 
@@ -301,7 +280,6 @@ priv fn run_reactor_shard(
                     }
                     .Err(e) => {
                         note_failure(mut why, client_error_reason(e))
-                        local.push(BenchSample { ok: false, status: 0u16, latency_ns: 0u64, bytes: 0u64 })
                     }
                 }
             }
@@ -341,14 +319,6 @@ priv fn run_reactor_shard(
                         }
                         .Err(_) => {
                             let _ = core.submit_close(move body, true, batch_now_ns)
-                            let t1 = std.perf.now_ns()
-                            let t0 = slots[idx].t0_ns
-                            local.push(BenchSample {
-                                ok: false,
-                                status: 0u16,
-                                latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
-                                bytes: 0u64,
-                            })
                             slots[idx].active = false
                             if in_flight > 0u64 { in_flight -= 1u64 }
                         }
@@ -361,7 +331,7 @@ priv fn run_reactor_shard(
                     if chunk.done {
                         let t1 = std.perf.now_ns()
                         let t0 = slots[idx].t0_ns
-                        local.push(BenchSample {
+                        record_sample(mut local, BenchSample {
                             ok: true,
                             status: slots[idx].status,
                             latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
@@ -381,14 +351,6 @@ priv fn run_reactor_shard(
                                     if take_body_for_slot(mut bodies, slot) is .Some(body) {
                                         let _ = core.submit_close(move body, true, batch_now_ns)
                                     }
-                                    let t1 = std.perf.now_ns()
-                                    let t0 = slots[idx].t0_ns
-                                    local.push(BenchSample {
-                                        ok: false,
-                                        status: 0u16,
-                                        latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
-                                        bytes: 0u64,
-                                    })
                                     slots[idx].active = false
                                     if in_flight > 0u64 { in_flight -= 1u64 }
                                 }
@@ -423,28 +385,12 @@ priv fn run_reactor_shard(
                             }
                             .Err(e) => {
                                 note_failure(mut why, client_error_reason(e))
-                                let t1 = std.perf.now_ns()
-                                let t0 = slots[idx].t0_ns
-                                local.push(BenchSample {
-                                    ok: false,
-                                    status: 0u16,
-                                    latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
-                                    bytes: 0u64,
-                                })
                                 slots[idx].active = false
                                 if in_flight > 0u64 { in_flight -= 1u64 }
                             }
                         }
                     } else {
                         note_failure(mut why, client_error_reason(err))
-                        let t1 = std.perf.now_ns()
-                        let t0 = slots[idx].t0_ns
-                        local.push(BenchSample {
-                            ok: false,
-                            status: 0u16,
-                            latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
-                            bytes: 0u64,
-                        })
                         slots[idx].active = false
                         if in_flight > 0u64 { in_flight -= 1u64 }
                     }
@@ -456,14 +402,6 @@ priv fn run_reactor_shard(
                     if take_body_for_slot(mut bodies, slot) is .Some(body) {
                         let _ = core.submit_close(move body, true, batch_now_ns)
                     }
-                    let t1 = std.perf.now_ns()
-                    let t0 = slots[idx].t0_ns
-                    local.push(BenchSample {
-                        ok: false,
-                        status: 0u16,
-                        latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
-                        bytes: 0u64,
-                    })
                     slots[idx].active = false
                     if in_flight > 0u64 { in_flight -= 1u64 }
                 }
@@ -479,7 +417,8 @@ priv fn run_reactor_shard(
         let _ = core.submit_close(move handle, true, close_now_ns)
     }
     core.shutdown()
-    Batch { samples: local, why }
+    local.why = why
+    local
 }
 
 /// Multi-core sharded non-blocking HTTP load engine: runs one lock-free
@@ -503,24 +442,24 @@ pub fn run_bench_sharded(
     let conc_raw = if concurrency == 0u64 { 1u64 } else { concurrency }
     let workers = if conc_raw > n { n } else { conc_raw }
 
-    let parsed_res: Result<http.Url, http.BadUrl> = try {
-        Result.Ok(http.parse_url(spec.url)?)
-    } catch {
-        e => Result.Err(e)
+    let parsed = try { http.parse_url(spec.url)? } catch {
+        http.BadUrl { .. } => return nothing_sent(spec, conc_raw, n, "invalid URL: it needs http:// or https:// and a host")
     }
-    let base_req_res: Result<http.ClientRequest, Error> = try {
-        Result.Ok(to_client_request(spec)?)
-    } catch {
-        e => Result.Err(e)
+    // For HTTPS, delegate to http.Client.Reactor which manages system TLS roots & session pool.
+    if parsed.scheme == .Https {
+        let cfg = http.ClientReactorConfig {
+            allow_http: true,
+            allow_private_ips: true,
+            max_idle_per_host: workers + 8u64,
+            max_idle_total: workers + 16u64,
+        }
+        return provide { http.Client.Reactor(cfg) } {
+            run_bench(spec, n, conc_raw)
+        }
     }
 
-    let parsed = match parsed_res {
-        .Ok(u) => u
-        .Err(_) => return nothing_sent(spec, conc_raw, n, "invalid URL: it needs http:// or https:// and a host")
-    }
-    let base_req = match base_req_res {
-        .Ok(r) => r
-        .Err(e) => return nothing_sent(spec, conc_raw, n, e.describe())
+    let base_req = try { to_client_request(spec)? } catch {
+        e => return nothing_sent(spec, conc_raw, n, e.describe())
     }
 
     // Resolve host DNS ONCE upfront instead of per-request
@@ -535,19 +474,6 @@ pub fn run_bench_sharded(
     }
     if raw_addrs.len() == 0u64 {
         return nothing_sent(spec, conc_raw, n, "could not resolve ${parsed.host}")
-    }
-
-    // For HTTPS, delegate to http.Client.Reactor which manages system TLS roots & session pool.
-    if parsed.scheme == .Https {
-        let cfg = http.ClientReactorConfig {
-            allow_http: true,
-            allow_private_ips: true,
-            max_idle_per_host: workers + 8u64,
-            max_idle_total: workers + 16u64,
-        }
-        return provide { http.Client.Reactor(cfg) } {
-            run_bench(spec, n, conc_raw)
-        }
     }
 
     let hw = std.tasks.Tasks.width()
@@ -569,10 +495,11 @@ pub fn run_bench_sharded(
             return run_wire_shard(t, n, sw, claim, n / shards + 64u64, counter)
         }
         run_reactor_shard(
-            base_req.clone(),
-            raw_addrs.clone(),
+            base_req,
+            raw_addrs,
             n,
             sw,
+            n / shards + 64u64,
             counter,
         )
     }

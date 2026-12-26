@@ -69,15 +69,17 @@ priv fn run_send(job: Job) -> JobResult needs { http.Client } {
     } else {
         ""
     }
-    let used = coagula.core.resolve_request(job.req, job.env).used_vars
     let unset: Vec<str> = []
-    for name in job.unset_env {
-        if used.contains(name) { unset.push(name.clone()) }
+    if job.unset_env.len() > 0u64 {
+        let used = coagula.core.resolve_request(job.req, job.env).used_vars
+        for name in job.unset_env {
+            if used.contains(name) { unset.push(name.clone()) }
+        }
     }
     let warning = missing_warning(unset.view_of(), outcome.missing_vars.view_of())
     .Sent {
-        lines: code_lines(pretty, true),
-        shape_lines: code_lines(shape, false),
+        lines: code_lines(pretty),
+        shape_lines: code_lines(shape),
         outcome,
         pretty,
         shape,

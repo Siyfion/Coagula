@@ -1,14 +1,13 @@
 /// Response text prepared for drawing, one entry per line, so a frame only places text.
 namespace coagula.ui
 
-@derive(Eq, Show)
+// Byte ranges into the immutable pretty/shape text. A split at start means a plain line.
+@derive(Copy, Eq, Show)
 pub struct CodeLine {
-    pub line_num: str,
-    pub is_kv: bool,
-    pub key_part: str,
-    pub val_part: str,
+    pub start: u64,
+    pub split: u64,
+    pub end: u64,
     pub val_color: u32,
-    pub raw: str,
 }
 
 @derive(Copy, Eq, Show)
@@ -19,50 +18,36 @@ pub enum DiffKind {
     Hunk,
 }
 
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct DiffLine {
-    pub raw: str,
+    pub start: u64,
+    pub end: u64,
     pub kind: DiffKind,
 }
 
-pub fn code_lines(text: str, with_line_nums: bool) -> Vec<CodeLine> {
+pub fn code_lines(text: str) -> Vec<CodeLine> {
     let out: Vec<CodeLine> = []
-    if text.len() == 0u64 {
-        return out
-    }
-    let n: u64 = 0u64
-    for ln in text.lines() {
-        n += 1u64
-        let line_num = if with_line_nums { pad_line_num(n) } else { "" }
-        if split_json_kv_line(ln) is .Some(kv) {
-            out.push(CodeLine {
-                line_num,
-                is_kv: true,
-                key_part: kv.0,
-                val_color: json_value_color(kv.1),
-                val_part: kv.1,
-                raw: ln.clone(),
-            })
-        } else {
-            out.push(CodeLine {
-                line_num,
-                is_kv: false,
-                key_part: "",
-                val_part: "",
-                val_color: json_value_color(ln),
-                raw: ln.clone(),
-            })
+    let bytes: [u8] = text
+    let at = 0u64
+    while at < bytes.len() {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        let split = try { start + text[start..end].find("\":")? + 2u64 } catch {
+            std.NotFound { .. } => start
         }
+        out.push(CodeLine { start, split, end, val_color: json_value_color(text[split..end]) })
     }
     out
 }
 
 pub fn diff_lines(d: coagula.core.ResponseDiff) -> Vec<DiffLine> {
     let out: Vec<DiffLine> = []
-    if !d.body_changed {
-        return out
-    }
-    for ln in d.unified_diff.lines() {
+    let bytes: [u8] = d.unified_diff
+    let at = 0u64
+    while at < bytes.len() {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        let ln = d.unified_diff[start..end]
         let kind = if ln.starts_with("+") && !ln.starts_with("+++") {
             DiffKind.Added
         } else if ln.starts_with("-") && !ln.starts_with("---") {
@@ -72,12 +57,12 @@ pub fn diff_lines(d: coagula.core.ResponseDiff) -> Vec<DiffLine> {
         } else {
             DiffKind.Context
         }
-        out.push(DiffLine { raw: ln.clone(), kind })
+        out.push(DiffLine { start, end, kind })
     }
     out
 }
 
-priv fn pad_line_num(n: u64) -> str {
+fn pad_line_num(n: u64) -> str {
     if n < 10u64 {
         "   $n"
     } else if n < 100u64 {
@@ -89,22 +74,10 @@ priv fn pad_line_num(n: u64) -> str {
     }
 }
 
-/// Splits a pretty-printed JSON line into `(indent_and_key_colon, value_part)` when it is a
-/// `"key": value` line so keys and values get distinct semantic colors (no pink numbers!).
-priv fn split_json_kv_line(line: str) -> Option<(str, str)> {
-    let colon_idx = try { line.find("\":")? } catch { std.NotFound { .. } => return .None }
-    let lb: [u8] = line
-    let split_at = colon_idx + 2u64
-    if split_at > lb.len() {
-        return .None
-    }
-    let lhs = std.text.from_utf8_slice(lb[0..split_at]) ?? ""
-    let rhs = std.text.from_utf8_slice(lb[split_at..lb.len()]) ?? ""
-    .Some((lhs, rhs))
-}
-
 priv fn json_value_color(val_part: str) -> u32 {
-    let t = val_part.trim()
+    let b: [u8] = val_part
+    let at = std.json.skip_ws(b, 0u64)
+    let t = val_part[at..val_part.len()]
     if t.len() == 0u64 {
         return HEX_MUTED
     }
