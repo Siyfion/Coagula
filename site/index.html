@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coagula — an unreasonably fast API workbench for humans and agents</title>
+  <meta name="description" content="10.8 MiB native Blood API workbench, sharded 174k req/s load tester, barrier race hunter, 849 MiB/s zero-DOM JSON scanner, GPU desktop UI, and 13-tool policy-enforced MCP server.">
+  <meta name="theme-color" content="#090909">
+  <link rel="alternate" type="text/plain" href="./llms.txt">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="bs-grain" aria-hidden="true"></div>
+
+  <!-- Organic ink SVG filters matching blood-lang.org -->
+  <svg width="0" height="0" class="bs-ink-defs" aria-hidden="true">
+    <defs>
+      <filter id="bs-ink" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.025 0.0325" numOctaves="2" seed="3" result="n"/>
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="1.9" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <filter id="bs-stamp-ink" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="n"/>
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <filter id="bs-stamp-ink-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="19" result="n"/>
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <filter id="bs-stamp-ink-3" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="31" result="n"/>
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <filter id="bs-stamp-ink-4" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="47" result="n"/>
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+    </defs>
+  </svg>
+
+  <!-- Minimal top-right corner bar -->
+  <nav class="bs-corner" aria-label="Quick links">
+    <a href="#fast">benchmarks</a>
+    <span class="dot-sep">·</span>
+    <a href="#agent">mcp</a>
+    <span class="dot-sep">·</span>
+    <a href="./llms.txt">llms.txt</a>
+    <span class="dot-sep">·</span>
+    <a href="https://github.com/Siyfion/coagula" target="_blank" rel="noopener">github</a>
+    <span class="dot-sep">·</span>
+    <button type="button" id="sound-toggle" class="sound-btn" aria-pressed="false" title="Toggle subtle tactile UI sound">sound: off</button>
+  </nav>
+
+  <!-- BAND 0: HERO -->
+  <header id="top" class="bs-hero">
+    <canvas id="ink-canvas" aria-hidden="true"></canvas>
+    <div class="bs-hero-inner">
+      <div class="wordmark-row">
+        <svg class="blood-drop" viewBox="0 0 64 76" fill="none" aria-hidden="true">
+          <path d="M32 3 C32 3 6 33 6 50 C6 64.4 17.6 73 32 73 C46.4 73 58 64.4 58 50 C58 33 32 3 32 3 Z" fill="#dc1f3a"/>
+          <path d="M21 48 C21 55 25.5 60 32 61" stroke="#090909" stroke-width="4" stroke-linecap="round" opacity="0.5"/>
+        </svg>
+        <h1 class="wordmark">COAGULA</h1>
+      </div>
+
+      <div class="wordmark-meta">
+        <span class="pill red">built 100% in blood v0.0.23</span>
+        <span class="pill">zero electron</span>
+        <span class="pill">zero gc pauses</span>
+        <span class="pill">zero 3rd-party deps</span>
+      </div>
+
+      <p class="hero-manifesto">
+        an <mark class="ink-stamp">UNREASONABLY FAST</mark> api workbench for
+        <mark class="ink-stamp v2">HUMANS</mark> and <mark class="ink-stamp v3">AGENTS</mark>.
+        <mark class="ink-stamp v4">10.8 MB</mark> native binary.
+        <mark class="ink-stamp">174K REQ/S</mark> sharded bench,
+        <mark class="ink-stamp v2">849 MB/S</mark> zero-dom json &amp;
+        <mark class="ink-stamp v3">13 MCP TOOLS</mark>.
+      </p>
+
+      <p class="hero-sub">
+        one single executable replaces postman, curl, jq schema scripts, oha load tests, staging-vs-prod diffing, race-condition scripts, and ad-hoc mcp glue — with structural secret redaction built into the core.
+      </p>
+
+      <!-- Dual Human / Agent Quickstart -->
+      <div class="qs-shell">
+        <div class="qs-bar">
+          <div class="qs-tabs" role="tablist">
+            <button type="button" class="tab-btn active" data-qs="human" role="tab" aria-selected="true">for humans (cli + gpu ui)</button>
+            <button type="button" class="tab-btn" data-qs="agent" role="tab" aria-selected="false">for coding agents (mcp)</button>
+          </div>
+          <button type="button" class="copy-btn" id="qs-copy">copy</button>
+        </div>
+        <pre class="qs-code" id="qs-code"></pre>
+      </div>
+
+      <div class="hero-metrics">
+        <div class="hm-item">
+          <span class="hm-val red">16.2×</span>
+          <span class="hm-lbl">faster than C jq on 20 MiB JSON</span>
+        </div>
+        <div class="hm-item">
+          <span class="hm-val red">174,082</span>
+          <span class="hm-lbl">req/s built-in bench (beats Rust oha)</span>
+        </div>
+        <div class="hm-item">
+          <span class="hm-val">10.84 MiB</span>
+          <span class="hm-lbl">CLI + D3D12 GUI + TUI + MCP + SQLite</span>
+        </div>
+        <div class="hm-item">
+          <span class="hm-val">6.95 ms</span>
+          <span class="hm-lbl">cold startup (1.19× faster than xh)</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- BAND 1: BENCHMARKS -->
+    <section id="fast" class="bs-band">
+      <div class="bs-band-inner">
+        <div class="bs-rail">
+          <span class="rail-kicker">01 // measured on real metal</span>
+          <h2>stupidly fast</h2>
+          <p>
+            every number below was measured interleaved on the same Windows x86-64 machine against release builds of <strong>Rust oha</strong>, <strong>Rust xh</strong>, <strong>C jq</strong>, and <strong>C curl</strong>. no synthetic hand-waving.
+          </p>
+          <div class="rail-pills" id="bench-tabs">
+            <button type="button" class="rail-pill active" data-bench="json">
+              <span>20 MiB JSON shape</span>
+              <span class="badge">16.2× jq</span>
+            </button>
+            <button type="button" class="rail-pill" data-bench="load">
+              <span>concurrent load bench</span>
+              <span class="badge">174k/s</span>
+            </button>
+            <button type="button" class="rail-pill" data-bench="get">
+              <span>single HTTP GET</span>
+              <span class="badge">8.12 ms</span>
+            </button>
+            <button type="button" class="rail-pill" data-bench="size">
+              <span>binary footprint</span>
+              <span class="badge">10.8 MiB</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="bs-stage">
+          <div class="stage-card">
+            <div class="stage-head">
+              <span class="stage-title" id="bench-title"></span>
+              <span class="stage-sub" id="bench-sub"></span>
+            </div>
+            <div class="bench-list" id="bench-list"></div>
+            <div class="bench-footnote">
+              <span id="bench-note"></span>
+              <span>reproduce: <code>powershell -File bench\compare_rivals.ps1</code></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BAND 2: ZERO-DOM JSON -->
+    <section id="shape" class="bs-band">
+      <div class="bs-band-inner">
+        <div class="bs-rail">
+          <span class="rail-kicker">02 // zero-dom cursor</span>
+          <h2>20 mb → 312 bytes</h2>
+          <p>
+            a 20 megabyte response stalls electron clients and detonates an agent's context window. coagula scans raw UTF-8 bytes in a single pass at <strong>849 MiB/s</strong> — sampling 8 array items to detect optional (<code>?</code>) and nullable (<code>| null</code>) fields.
+          </p>
+          <div class="rail-pills" id="shape-tabs">
+            <button type="button" class="rail-pill active" data-shape="shape">
+              <span>coagula --shape</span>
+              <span class="badge">312 B</span>
+            </button>
+            <button type="button" class="rail-pill" data-shape="inspect">
+              <span>coagula_inspect</span>
+              <span class="badge">0 net</span>
+            </button>
+            <button type="button" class="rail-pill" data-shape="raw">
+              <span>raw response</span>
+              <span class="badge">19.46 MiB</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="bs-stage">
+          <div class="stage-card">
+            <div class="stage-head">
+              <span class="stage-title" id="shape-title"></span>
+              <span class="stage-sub" id="shape-sub"></span>
+            </div>
+            <div class="source-box" id="shape-code"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BAND 3: NATIVE GPU UI -->
+    <section id="ui" class="bs-band">
+      <div class="bs-band-inner">
+        <div class="bs-rail">
+          <span class="rail-kicker">03 // d3d12 · metal · vulkan</span>
+          <h2>native gpu ui</h2>
+          <p>
+            not a webview. not electron. rendered directly on your GPU with blood's native <code>pkg/ui</code>, flush obsidian hairlines, mutation-driven frame caches, and <strong>98.96 MiB RSS</strong>.
+          </p>
+          <p>
+            need to stay in ssh or tmux? run <code>coagula tui</code> for the matching truecolor terminal workbench.
+          </p>
+        </div>
+
+        <div class="bs-stage">
+          <div class="os-switcher">
+            <div class="qs-tabs" id="os-tabs">
+              <button type="button" class="tab-btn active" data-os="windows">Windows D3D12</button>
+              <button type="button" class="tab-btn" data-os="macos">macOS Metal</button>
+              <button type="button" class="tab-btn" data-os="linux">Linux Vulkan</button>
+            </div>
+            <span class="stage-sub">actual live capture · 2002×1316 DPI-aware</span>
+          </div>
+
+          <div class="ui-window" id="ui-window" data-os="windows">
+            <div class="ui-chrome">
+              <div class="traffic-lights">
+                <span class="tl r"></span><span class="tl y"></span><span class="tl g"></span>
+              </div>
+              <span id="ui-chrome-title">COAGULA — Blood API Workbench (Direct3D 12)</span>
+              <span>98.96 MiB RSS</span>
+            </div>
+            <div class="ui-img-wrap">
+              <img src="./workbench-preview.png" alt="Coagula Native GPU Desktop Workbench running public_apis.coag.toml with GitHub, GitLab, Cloudflare, and Vercel endpoints">
+            </div>
+          </div>
+
+          <div class="ui-features">
+            <div class="ui-feat">
+              <strong>Ctrl+K Palette</strong>
+              <span>Fuzzy jump to any endpoint or action in one keystroke.</span>
+            </div>
+            <div class="ui-feat">
+              <strong>Safe Ctrl+S Save</strong>
+              <span>Writes <code>.coag.toml</code> preserving <code>env:VAR</code> references.</span>
+            </div>
+            <div class="ui-feat">
+              <strong>Per-Request State</strong>
+              <span>Edits &amp; response snapshots stay isolated per endpoint.</span>
+            </div>
+            <div class="ui-feat">
+              <strong>Shared SQLite Bus</strong>
+              <span>See requests fired by CLI or MCP right in the sidebar.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BAND 4: BENCH, RACE & DIFF -->
+    <section id="concurrency" class="bs-band">
+      <div class="bs-band-inner">
+        <div class="bs-rail">
+          <span class="rail-kicker">04 // structured concurrency</span>
+          <h2>bench, race &amp; diff</h2>
+          <p>
+            8 lock-free sharded <code>ClientReactorCore</code> event loops push <strong>174k–360k req/s</strong>. <code>std.sync.Barrier</code> synchronizes bursts to expose double-spend &amp; idempotency bugs. <code>all { }</code> diffs staging against prod in parallel.
+          </p>
+          <div class="rail-pills" id="conc-tabs">
+            <button type="button" class="rail-pill active" data-conc="bench">
+              <span>coagula bench</span>
+              <span class="badge">174k/s</span>
+            </button>
+            <button type="button" class="rail-pill" data-conc="race">
+              <span>coagula race</span>
+              <span class="badge">barrier</span>
+            </button>
+            <button type="button" class="rail-pill" data-conc="diff">
+              <span>coagula diff</span>
+              <span class="badge">all { }</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="bs-stage">
+          <div class="stage-card" id="conc-stage"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BAND 5: AGENT NATIVE MCP -->
+    <section id="agent" class="bs-band">
+      <div class="bs-band-inner">
+        <div class="bs-rail">
+          <span class="rail-kicker">05 // 13-tool native mcp</span>
+          <h2>agent native</h2>
+          <p>
+            designed so coding agents stop burning 100k tokens on raw curl dumps — and stop leaking credentials or hitting cloud metadata endpoints.
+          </p>
+          <div class="rail-pills" id="mcp-demo-tabs">
+            <button type="button" class="rail-pill active" data-mcp="redact">
+              <span>secret shield</span>
+              <span class="badge">pre-trunc</span>
+            </button>
+            <button type="button" class="rail-pill" data-mcp="ssrf">
+              <span>ssrf firewall</span>
+              <span class="badge">imds</span>
+            </button>
+            <button type="button" class="rail-pill" data-mcp="workflow">
+              <span>workflow chain</span>
+              <span class="badge">1 turn</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="bs-stage">
+          <div class="stage-card">
+            <div class="stage-head">
+              <span class="stage-title" id="mcp-demo-title"></span>
+              <span class="stage-sub" id="mcp-demo-sub"></span>
+            </div>
+            <div class="source-box" id="mcp-demo-code"></div>
+          </div>
+
+          <div class="mcp-grid">
+            <div class="mcp-card"><code>coagula_request</code><p>Policy-checked HTTP/HTTPS returning <code>response_id</code> + compact shape/extract.</p></div>
+            <div class="mcp-card"><code>coagula_inspect</code><p>Zero-network offline drill-down: batch extract (<code>[*]</code>, <code>[-1]</code>), search, slice.</p></div>
+            <div class="mcp-card"><code>coagula_run_saved</code><p>Run named <code>.coag.toml</code> requests with automatic pre-truncation redaction.</p></div>
+            <div class="mcp-card"><code>coagula_bench</code><p>Policy-bounded concurrent load test with exact percentiles &amp; p99-capped histogram.</p></div>
+            <div class="mcp-card"><code>coagula_race</code><p><code>std.sync.Barrier</code> burst hunter clustering response equivalence classes.</p></div>
+            <div class="mcp-card"><code>coagula_workflow_run</code><p>Multi-step API workflows chaining secret tokens in-engine with assertions &amp; retries.</p></div>
+            <div class="mcp-card"><code>coagula_diff</code><p>Parallel staging-vs-prod JSON diff with auth headers &amp; <code>ignore_fields</code>.</p></div>
+            <div class="mcp-card"><code>coagula_graphql</code><p>GraphQL queries/mutations with JSON escaping, vars check &amp; error surfacing.</p></div>
+            <div class="mcp-card"><code>coagula_graphql_introspect</code><p>Compact <code>__schema</code> / <code>__type</code> explorer without 2 MB raw dumps.</p></div>
+            <div class="mcp-card"><code>coagula_history</code><p>Query shared WAL SQLite history across CLI, Desktop UI, and MCP.</p></div>
+            <div class="mcp-card"><code>coagula_list_collection</code><p>List saved requests &amp; env names without ever revealing secret values.</p></div>
+            <div class="mcp-card"><code>coagula_shape</code><p>Zero-DOM single-pass JSON schema summary from raw JSON strings.</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BAND 6: GIT-NATIVE .COAG.TOML + LIVE CONVERTER -->
+    <section id="collections" class="bs-band">
+      <div class="bs-band-inner">
+        <div class="bs-rail">
+          <span class="rail-kicker">06 // zero cloud lock-in</span>
+          <h2>git-native toml</h2>
+          <p>
+            collections live right inside your repository as clean <code>.coag.toml</code> files. paste any <code>curl</code> command on the right to see Coagula convert it live.
+          </p>
+        </div>
+
+        <div class="bs-stage">
+          <div class="stage-card">
+            <div class="preset-row" id="curl-presets">
+              <button type="button" class="tab-btn active" data-preset="github">GitHub REST</button>
+              <button type="button" class="tab-btn" data-preset="gitlab">GitLab GraphQL</button>
+              <button type="button" class="tab-btn" data-preset="cloudflare">Cloudflare API</button>
+              <button type="button" class="tab-btn" data-preset="vercel">Vercel API</button>
+            </div>
+            <div class="conv-grid">
+              <div>
+                <div class="stage-sub" style="margin-bottom:6px">input: curl command (editable)</div>
+                <textarea id="curl-in" class="conv-textarea" spellcheck="false"></textarea>
+              </div>
+              <div>
+                <div class="stage-sub" style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">
+                  <span>output: .coag.toml</span>
+                  <button type="button" class="copy-btn" id="toml-copy">copy toml</button>
+                </div>
+                <pre id="toml-out" class="conv-out"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BAND 7: BUILD & INSTALL -->
+    <section id="install" class="bs-band">
+      <div class="bs-band-inner">
+        <div class="bs-rail">
+          <span class="rail-kicker">07 // one binary</span>
+          <h2>get coagula</h2>
+          <p>
+            build from source with the <strong>Blood v0.0.23</strong> toolchain in under 30 seconds — zero third-party packages, 27 locked first-party Blood std/pkg modules.
+          </p>
+        </div>
+
+        <div class="bs-stage">
+          <div class="stage-card">
+            <div class="stage-head">
+              <span class="stage-title">build &amp; verify from source</span>
+              <button type="button" class="copy-btn" id="install-copy">copy</button>
+            </div>
+            <pre class="qs-code" id="install-code" style="padding:0"><span class="prompt">$</span> git clone https://github.com/Siyfion/coagula.git
+<span class="prompt">$</span> cd coagula
+<span class="prompt">$</span> blood check &amp;&amp; blood lint &amp;&amp; blood test
+<span class="prompt">$</span> blood build coagula.main -o coagula
+<span class="prompt">$</span> ./coagula ui collections/public_apis.coag.toml</pre>
+            <div class="notice-box">
+              <strong>honest pre-alpha note:</strong> Blood's <code>pkg/tls</code> and <code>std.crypto</code> are early pre-alpha and unaudited. Treat Coagula as a developer &amp; local/staging API workbench rather than an audited production security boundary.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="bs-footer">
+    <div>
+      <strong style="color:var(--bs-head)">COAGULA</strong> · native API workbench built 100% in <a href="https://blood-lang.org/" target="_blank" rel="noopener">Blood</a>.
+      <div style="margin-top:6px;font-size:12px;color:var(--bs-faint)">
+        obsidian &amp; arterial crimson · zero electron · MIT license
+      </div>
+    </div>
+    <div style="display:flex;gap:18px;flex-wrap:wrap">
+      <a href="https://github.com/Siyfion/coagula" target="_blank" rel="noopener">github.com/Siyfion/coagula</a>
+      <a href="./llms.txt">llms.txt</a>
+      <a href="#top">back to top ↑</a>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

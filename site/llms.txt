@@ -1,0 +1,49 @@
+# Coagula
+> Native API workbench, sharded concurrent load/race/diff engine, curl-ergonomic CLI, and 13-tool policy-governed MCP server — built 100% in Blood (v0.0.23).
+
+Repository: https://github.com/Siyfion/coagula
+License: MIT
+
+## Key Numbers (Windows x86-64, Release -O3, Same-Machine Benchmarks)
+- Single all-in-one binary: 10.84 MiB (CLI + Direct3D 12 GPU Desktop UI + Truecolor TUI + 13-tool MCP + Load Bench + Race Hunter + Workflow Engine + WAL SQLite)
+- 20 MiB JSON (150,000 objects) `--shape`: 22.91 ms (849.3 MiB/s) — 16.2x faster than C jq 1.8.2 (370.49 ms), 110.9x faster than PowerShell (2,540.12 ms)
+- Concurrent HTTP load (`-n 2000 -c 32`): 174,082.5 req/s, p50 0.063 ms, p99 3.808 ms (beats Rust oha 1.17 at 172,330.6 req/s, p50 0.094 ms; warm 10k sweep peaked at 360,124 req/s)
+- Single HTTP GET: 8.12 ms median (1.34x faster than Rust xh 0.26.3 at 10.91 ms)
+- CLI cold startup (`--version`): 6.95 ms median (1.19x faster than Rust xh at 8.26 ms)
+- GPU Desktop Workbench RSS: 98.96 MiB (CLI micro-benches: ~3.8 MiB RSS)
+
+## CLI Commands
+- `coagula <METHOD> <URL> [-H 'K: V'] [-d body] [--json|--shape|--extract PATH] [--no-redirects] [--save-history]`
+- `coagula graphql <URL> <QUERY|@file> [--vars '{...}'] [--op NAME] [--shape|--extract PATH]`
+- `coagula run <file.coag.toml> <request_name> [--env NAME] [--shape|--extract PATH]`
+- `coagula bench <URL> [-n 2000] [-c 32] [-X METHOD] [-H 'K: V'] [--json]`
+- `coagula race <URL> [-n 16] [-X POST] [--ignore FIELD] [--json]`
+- `coagula diff <LEFT_URL> <RIGHT_URL> [--ignore FIELD] [-H 'K: V'] [--json]`
+- `coagula workflow <file.coag.toml> <workflow_name> [--env NAME] [--json]`
+- `coagula shape <file.json | -> [--depth 4] [--max-bytes N]`
+- `coagula import curl "<cmd>" [--toml|--json]`
+- `coagula history [--search Q] [--limit 20] [--json]`
+- `coagula mcp [--policy coagula-policy.toml] [--allow-private-ips] [--db path]`
+- `coagula tui [file.coag.toml]`
+- `coagula ui [file.coag.toml]`
+
+## 13 Native MCP Tools (`coagula mcp`)
+1. `coagula_request`: Policy-enforced HTTP/HTTPS request returning `response_id` + compact `shape`/`extract`/`body`.
+2. `coagula_inspect`: Zero-network offline drill-down on cached `response_id` (`shape`, batch `extract` with `[-1]`/`[*]`/`[a:b]`, `search`, `slice`, `headers`, `list`).
+3. `coagula_run_saved`: Execute named `.coag.toml` collection request with pre-truncation secret redaction.
+4. `coagula_list_collection`: Inspect saved requests and environment names without exposing secrets.
+5. `coagula_diff`: Concurrent dual-endpoint JSON diff with headers and `ignore_fields`.
+6. `coagula_bench`: Policy-bounded concurrent load test with exact percentiles and p99-capped histogram.
+7. `coagula_race`: Barrier-synchronized concurrency burst (`std.sync.Barrier`) clustering outcome equivalence classes.
+8. `coagula_workflow_run`: Multi-step workflow chaining extracted values (including secret tokens never exposed to LLM context).
+9. `coagula_graphql`: GraphQL query/mutation with variables validation and error surfacing.
+10. `coagula_graphql_introspect`: Token-efficient `__schema` / `__type` GraphQL explorer.
+11. `coagula_history`: Search shared WAL SQLite history across CLI, Desktop UI, and MCP.
+12. `coagula_import_curl`: Parse `curl` command into structured RequestSpec JSON.
+13. `coagula_shape`: Zero-DOM single-pass JSON schema summary with 8-item array sampling.
+
+## Security Defaults (`coagula mcp`)
+- SSRF & Cloud IMDS blocked by default (`169.254.169.254`, localhost, RFC1918, obfuscated numeric IPs).
+- Pre-truncation secret scrubbing (full token + 16-byte prefix redaction + sensitive response header redaction).
+- Domain-bound `[secrets]` egress rules and `workspace_roots` path containment via `coagula-policy.toml`.
+- `env:VAR` references preserved on collection save (never writes hydrated plaintext secrets).
