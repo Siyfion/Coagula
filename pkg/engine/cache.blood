@@ -47,9 +47,15 @@ pub fn ResponseCache.store(mut c: ResponseCache, move response: coagula.core.Res
     c.next_seq += 1u64
     c.entries.push(CachedEntry { id: id.clone(), response })
     let total = cache_total_bytes(c.entries.view_of())
-    while c.entries.len() > 1u64 && (c.entries.len() > c.max_entries || total > c.max_total_bytes) {
-        let old = try { c.entries.remove(0u64)? } catch { std.NotFound { .. } => break }
-        total -= old.response.body.len()
+    let n = c.entries.len()
+    let drop: u64 = 0u64
+    while drop + 1u64 < n && (n - drop > c.max_entries || total > c.max_total_bytes) {
+        total -= c.entries[drop].response.body.len()
+        drop += 1u64
+    }
+    if drop > 0u64 {
+        let i: u64 = 0u64
+        c.entries.retain({ _e => i += 1u64; i > drop })
     }
     id
 }

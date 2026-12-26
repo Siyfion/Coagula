@@ -65,7 +65,6 @@ priv fn status_hex(code: u16) -> u32 {
 }
 
 /// Every style a frame uses, declared once at the top of it.
-@derive(Copy)
 priv struct Styles {
     root: ui.StyleId,
     topbar: ui.StyleId,
@@ -596,8 +595,7 @@ priv fn draw_response(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
                     draw_code_line(snap.shape_lines[i], "s$i", st, mut v)
                 }
                 if snap.shape_lines.len() == 0u64 {
-                    let none = if snap.response is .Some(_) { "This response is not JSON." } else { "The structure of a JSON response, without its data." }
-                    v.text_box("empty_shape", none, .Fill, .Hug, st.dim)
+                    v.text_box("empty_shape", "The structure of a JSON response, without its data.", .Fill, .Hug, st.dim)
                 }
             }
             .Headers => {

@@ -237,7 +237,7 @@ priv struct SavedItem {
     pub needs_vars: Vec<str> = [],
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct LatencyUs {
     pub min: u64,
     pub mean: u64,
@@ -673,7 +673,7 @@ priv fn handle_run_saved(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Resul
     let before = coagula.core.resolve_request(spec, env)
     let secret_env = env.clone()
     for name in args.vars.keys() {
-        let value = try { args.vars.get(name)? } catch { std.NotFound { .. } => "" }
+        let value = args.vars.get(name) catch { std.NotFound { .. } => continue }
         env.set(name, value, false)
     }
     let after = coagula.core.resolve_request(spec, env)
@@ -993,7 +993,11 @@ const SCHEMA_QUERY: str = "query CoagulaSchema { __schema { queryType { fields {
 
 /// The names in the JSON string array at `path`, joined, keeping those that contain `search`.
 priv fn schema_names(body: [u8], path: str, search: str) -> str {
-    let raw = try { coagula.core.extract_json_path(body, path)? } catch { _e => return "" }
+    let raw = try { coagula.core.extract_json_path(body, path)? } catch {
+        // A schema without mutations, say, has no such list.
+        coagula.core.ExtractError.NotFound { .. } => return ""
+        e => return "(unreadable: ${e.describe()})"
+    }
     let names = try { std.json.decode<Vec<str>>(raw)? } catch { std.json.Bad { .. } => return "" }
     let kept: Vec<str> = []
     let needle = coagula.core.ascii_lower(search)
@@ -1028,7 +1032,11 @@ priv fn handle_introspect(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Resu
     let status = outcome.response.status
     let id = rt.cache.store(outcome.response)
     let root = if one_type { "data.__type" } else { "data.__schema" }
-    let found = try { coagula.core.extract_json_path(body.view_of(), root)? } catch { _e => "null" }
+    let found = try { coagula.core.extract_json_path(body.view_of(), root)? } catch {
+        coagula.core.ExtractError.NotFound { .. } => "null"
+        coagula.core.ExtractError.BadJson { .. } => "null"
+        coagula.core.ExtractError.InvalidPath { .. } => "null"
+    }
     if found == "null" {
         if coagula.core.detect_graphql_errors(body.view_of()) is .Some(errs) {
             return mcp.Tool.Result.error("The server refused introspection: ${truncate_utf8(errs, 1024u64).0}")

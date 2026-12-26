@@ -42,6 +42,8 @@ pub struct WorkbenchState {
     pub active_req: coagula.core.RequestSpec = coagula.core.RequestSpec.new(.Get, "http://127.0.0.1:8787/v1/users"),
     pub last_response: Option<coagula.core.ResponseData> = .None,
     pub last_shape: str = "",
+    /// The response pretty-printed once when it arrives, not on every redraw.
+    pub body_lines: Vec<str> = [],
     pub last_bench: Option<coagula.core.BenchReport> = .None,
     pub status_line: str = "READY  |  Press SEND or BENCH 100x",
     pub secrets_redacted: u64 = 0u64,
@@ -65,6 +67,25 @@ pub fn WorkbenchState.current_env(s: WorkbenchState) -> coagula.core.Environment
     } else {
         coagula.core.Environment.new("default")
     }
+}
+
+/// The first lines of a response body, formatted; the panel is never taller than this.
+priv fn pretty_lines(resp: coagula.core.ResponseData) -> Vec<str> {
+    let raw = resp.body_text()
+    let pretty = try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw }
+    let out: Vec<str> = []
+    for line in pretty.lines() {
+        if out.len() == 80u64 { break }
+        out.push(line.clone())
+    }
+    out
+}
+
+/// The selected request with its URL resolved against the collection's `base_url`.
+priv fn sendable(s: WorkbenchState) -> coagula.core.RequestSpec {
+    let req = s.active_req.clone()
+    req.url = coagula.core.join_base_url(s.collection.base_url, req.url)
+    req
 }
 
 pub fn next_method(m: coagula.core.HttpMethod) -> coagula.core.HttpMethod {
@@ -157,10 +178,15 @@ pub fn apply_msg(
             let env = s.current_env()
             let unset = coagula.core.hydrate_os_env(mut env)
             let res = try {
-                coagula.engine.execute_with_env(s.active_req, env)?
+                coagula.engine.execute_with_env(sendable(s), env)?
             } catch {
                 e => {
-                    s.status_line = "ERR  $e"
+                    s.status_line = "FAILED  |  ${e.describe()}"
+                    // The old response is not what this request returns now.
+                    s.last_response = .None
+                    s.last_shape = ""
+                    s.body_lines = []
+                    s.active_tab = .Body
                     return false
                 }
             }
@@ -177,13 +203,14 @@ pub fn apply_msg(
             }
             s.status_line = "${res.response.status} ${res.response.status_text}  |  ${coagula.core.format_duration_ns(res.response.timing.total_ns)}  |  ${coagula.core.format_bytes(res.response.size_bytes)}$warn_suffix"
             s.last_shape = shape
+            s.body_lines = pretty_lines(res.response)
             s.last_response = .Some(res.response)
             false
         }
         .RunBench => {
             let env = s.current_env()
             let _ = coagula.core.hydrate_os_env(mut env)
-            let resolved = coagula.core.resolve_request(s.active_req, env)
+            let resolved = coagula.core.resolve_request(sendable(s), env)
             let report = coagula.engine.run_bench(resolved.spec, 100u64, 16u64)
             let rps_w = report.req_per_sec_x10 / 10u64
             let rps_f = report.req_per_sec_x10 % 10u64
@@ -354,13 +381,9 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
                 }) { mut v =>
                     match s.active_tab {
                         .Body => {
-                            if s.last_response is .Some(resp) {
-                                let raw = resp.body_text()
-                                let pretty = try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw }
-                                let lines = pretty.lines()
-                                let lim = if lines.len() > 80u64 { 80u64 } else { lines.len() }
-                                for i in 0..lim {
-                                    v.text_untrusted(lines[i], tui.TextOptions {
+                            if s.last_response is .Some(_) {
+                                for line in s.body_lines {
+                                    v.text_untrusted(line, tui.TextOptions {
                                         foreground: tui.Color.hex(COL_TEXT),
                                     })
                                 }
@@ -411,7 +434,7 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
                             }
                         }
                         .Curl => {
-                            let cmd = coagula.core.to_curl(s.active_req)
+                            let cmd = coagula.core.to_curl(sendable(s))
                             v.text_untrusted(cmd, tui.TextOptions {
                                 foreground: tui.Color.hex(COL_INFO),
                                 wrap: true,

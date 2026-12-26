@@ -106,6 +106,14 @@ pub fn parse_graphql_body(body: str) -> Option<(str, str)> {
     .None
 }
 
+/// The `operationName` of a GraphQL JSON body, or empty when it has none.
+pub fn graphql_operation_name(body: str) -> str {
+    let b: [u8] = body
+    let cur = std.json.Cursor.new(b)
+    let name: Option<str> = try { cur.opt_str("operationName")? } catch { std.json.Bad { .. } => .None }
+    name ?? ""
+}
+
 /// Hydrates any `EnvSource.OsEnv { var_name }` environment entries from the OS environment,
 /// returning a list of any unset OS variable names so callers can warn or fail fast.
 pub fn hydrate_os_env(mut env: Environment) -> Vec<str> needs { std.sys.Env } {

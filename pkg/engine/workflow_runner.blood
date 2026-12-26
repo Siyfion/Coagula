@@ -23,8 +23,13 @@ pub fn restrict_secrets_to_collection(
         let ready = r.clone()
         ready.url = coagula.core.join_base_url(collection.base_url, r.url)
         let resolved = coagula.core.resolve_request(ready, env)
-        let host = try { coagula.core.extract_url_host(resolved.spec.url)? } catch { _e => "" }
-        if host.len() > 0u64 && !hosts.contains(host) {
+        // A request whose URL has no host cannot be sent, so it adds no server to trust.
+        let host = try { coagula.core.extract_url_host(resolved.spec.url)? } catch {
+            coagula.core.PolicyError.InvalidUrl { .. } => continue
+            // Any other refusal names no server either; keeping its text trusts nothing.
+            e => e.describe()
+        }
+        if !hosts.contains(host) {
             hosts.push(host)
         }
     }
@@ -100,7 +105,7 @@ priv fn safe_step_shape(body: [u8], secrets: [str]) -> str {
     try {
         coagula.core.extract_json_shape(cb, coagula.core.ShapeOptions { max_depth: 3u64, max_output_bytes: 1024u64 })?
     } catch {
-        std.json.Bad { .. } => ""
+        std.json.Bad { .. } => "(not JSON)"
     }
 }
 

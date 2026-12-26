@@ -48,3 +48,17 @@ test "tui workbench renders obsidian-crimson layout and executes send & bench" {
         assert app.contains("COAGULA BENCH")
     }
 }
+
+test "tui sends paths to the collection's base_url and clears the old response when a send fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(tui_stub()) } {
+        let state = WorkbenchState.from_collection(demo_collection())
+        state.active_req.url = "/v1/users"
+        let _ = apply_msg(mut state, .SendRequest)
+        assert state.last_response is .Some(_)
+        assert state.body_lines.len() > 1u64
+        state.active_req.url = "ht!tp://bad"
+        let _ = apply_msg(mut state, .SendRequest)
+        assert state.last_response is .None
+        assert state.status_line.starts_with("FAILED")
+    }
+}

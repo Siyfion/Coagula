@@ -235,7 +235,7 @@ priv fn send_following(
             try { coagula.core.check_policy_request(eg.policy, hop, carried)? } catch {
                 e => {
                     let shown = coagula.core.redact_url_credentials(coagula.core.redact_secrets(next.url, secrets))
-                    fail .PolicyDenied { message: "Redirect to '$shown' blocked: ${e.describe()} Retry with follow_redirects=false to see the Location header." }
+                    fail .PolicyDenied { message: "Redirect to '$shown' refused. ${e.describe()} Retry with follow_redirects=false to see the Location header." }
                 }
             }
         }

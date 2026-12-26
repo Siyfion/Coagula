@@ -733,12 +733,7 @@ priv fn save_collection(mut s: DesktopState) -> bool needs { std.sys.Fs } {
 /// Keeps the request body in step with the query and variables fields, so Send sends what is shown.
 priv fn apply_graphql(mut s: DesktopState) {
     let i = s.selected_idx
-    let operation = try {
-        let cur = std.json.Cursor.new(std.bytes.of_str(s.collection.requests[i].body))
-        cur.opt_str("operationName")? ?? ""
-    } catch {
-        std.json.Bad { .. } => ""
-    }
+    let operation = coagula.core.graphql_operation_name(s.collection.requests[i].body)
     if s.gql_query.trim().len() == 0u64 && s.gql_vars.trim().len() == 0u64 {
         s.collection.requests[i].body = ""
         s.gql_error = ""
@@ -746,7 +741,7 @@ priv fn apply_graphql(mut s: DesktopState) {
         return
     }
     let body = try { coagula.core.build_graphql_body(s.gql_query, s.gql_vars, operation)? } catch {
-        _e => {
+        coagula.core.GraphQlError.InvalidVariables { .. } => {
             s.gql_error = "Variables are not valid JSON yet"
             return
         }

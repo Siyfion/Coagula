@@ -62,7 +62,7 @@ priv fn run_send(job: Job) -> JobResult needs { http.Client } {
     let raw = outcome.response.body_text()
     let pretty = try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw }
     let shape = try { coagula.core.extract_json_shape(outcome.response.body.view_of())? } catch {
-        std.json.Bad { .. } => ""
+        std.json.Bad { .. } => "(not JSON)"
     }
     let graphql_error = if coagula.core.parse_graphql_body(job.req.body) is .Some(_) {
         if coagula.core.detect_graphql_errors(outcome.response.body.view_of()) is .Some(msg) { "GraphQL: $msg" } else { "" }
