@@ -1,0 +1,384 @@
+namespace coagula.core
+
+@derive(Eq, Show)
+pub enum CollectionError {
+    TomlParse { message: str },
+    InvalidFormat { message: str },
+}
+
+priv fn parse_headers_table(tbl: toml.Value) -> Vec<Header> {
+    let out: Vec<Header> = []
+    match tbl {
+        .Table { entries } => {
+            for e in entries {
+                match e.value {
+                    .Str { v } => out.push(Header { name: e.key.clone(), value: v.clone() })
+                    .Int { v } => out.push(Header { name: e.key.clone(), value: "$v" })
+                    .Bool { v } => out.push(Header { name: e.key.clone(), value: "$v" })
+                    _ => ()
+                }
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+priv fn parse_env_table(name: str, tbl: toml.Value) -> Environment {
+    let env = Environment.new(name)
+    match tbl {
+        .Table { entries } => {
+            for e in entries {
+                if e.key == "secrets" {
+                    match e.value {
+                        .Table { entries: sec_entries } => {
+                            for se in sec_entries {
+                                match se.value {
+                                    .Str { v } => env.set(se.key, v, true)
+                                    _ => ()
+                                }
+                            }
+                        }
+                        _ => ()
+                    }
+                } else {
+                    match e.value {
+                        .Str { v } => {
+                            if v.starts_with("env:") {
+                                let b: [u8] = v
+                                let var_name = (std.text.from_utf8_slice(b[4..b.len()]) ?? "").trim()
+                                env.set_os_env(e.key, var_name)
+                            } else if v.starts_with("secret:") {
+                                let b: [u8] = v
+                                let raw = std.text.from_utf8_slice(b[7..b.len()]) ?? ""
+                                env.set(e.key, raw, true)
+                            } else {
+                                env.set(e.key, v, false)
+                            }
+                        }
+                        .Int { v } => env.set(e.key, "$v", false)
+                        .Bool { v } => env.set(e.key, "$v", false)
+                        _ => ()
+                    }
+                }
+            }
+        }
+        _ => ()
+    }
+    env
+}
+
+/// Parses a Git-friendly `.coag.toml` collection file.
+pub fn parse_collection_toml(text: str) -> Collection fails { CollectionError } {
+    let doc = try { toml.parse(text)? } catch {
+        e => fail .TomlParse { message: "$e" }
+    }
+
+    let col = Collection {
+        name: doc.get_str("name") ?? "coagula",
+        base_url: doc.get_str("base_url") ?? "",
+    }
+
+    if doc.get_table("env") is .Some(env_tbl) {
+        match env_tbl {
+            .Table { entries } => {
+                for e in entries {
+                    col.envs.push(parse_env_table(e.key, e.value))
+                }
+            }
+            _ => ()
+        }
+    }
+
+    if doc.get_array("request") is .Some(reqs) {
+        for item in reqs {
+            let method_str = item.get_str("method") ?? "GET"
+            let method = HttpMethod.from_str(method_str) ?? .Get
+            let url = item.get_str("url") ?? ""
+            let req = RequestSpec {
+                name: item.get_str("name") ?? "",
+                method,
+                url,
+                body: item.get_str("body") ?? "",
+                timeout_ms: (item.get_int("timeout_ms") ?? 30000i64).to_u64(),
+                follow_redirects: item.get_bool("follow_redirects") ?? true,
+                description: item.get_str("description") ?? "",
+            }
+            if item.get_table("headers") is .Some(hdrs) {
+                req.headers = parse_headers_table(hdrs)
+            }
+            col.requests.push(req)
+        }
+    }
+
+    col
+}
+
+/// Serializes a `Collection` back to clean `.coag.toml` text.
+pub fn serialize_collection_toml(col: Collection) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("name = ")
+    toml.write_toml_basic_str(mut out, col.name)
+    out.push_byte(10u8)
+    if col.base_url.len() > 0u64 {
+        out.push_str("base_url = ")
+        toml.write_toml_basic_str(mut out, col.base_url)
+        out.push_byte(10u8)
+    }
+
+    for env in col.envs {
+        out.push_str("\n[env.")
+        toml.write_toml_key_seg(mut out, env.name)
+        out.push_str("]\n")
+        for v in env.vars {
+            match v.source {
+                .OsEnv { var_name } => {
+                    toml.write_toml_key_seg(mut out, v.key)
+                    out.push_str(" = ")
+                    toml.write_toml_basic_str(mut out, "env:$var_name")
+                    out.push_byte(10u8)
+                }
+                .Literal => {
+                    if !v.secret {
+                        toml.write_toml_key_seg(mut out, v.key)
+                        out.push_str(" = ")
+                        toml.write_toml_basic_str(mut out, v.value)
+                        out.push_byte(10u8)
+                    }
+                }
+            }
+        }
+        let has_secrets = for v in env.vars {
+            if v.secret && v.source is .Literal {
+                break true
+            }
+        } else {
+            false
+        }
+        if has_secrets {
+            out.push_str("\n[env.")
+            toml.write_toml_key_seg(mut out, env.name)
+            out.push_str(".secrets]\n")
+            for v in env.vars {
+                if v.secret && v.source is .Literal {
+                    toml.write_toml_key_seg(mut out, v.key)
+                    out.push_str(" = ")
+                    toml.write_toml_basic_str(mut out, v.value)
+                    out.push_byte(10u8)
+                }
+            }
+        }
+    }
+
+    for req in col.requests {
+        out.push_str("\n[[request]]\n")
+        if req.name.len() > 0u64 {
+            out.push_str("name = ")
+            toml.write_toml_basic_str(mut out, req.name)
+            out.push_byte(10u8)
+        }
+        out.push_str("method = ")
+        toml.write_toml_basic_str(mut out, req.method.as_str())
+        out.push_byte(10u8)
+        out.push_str("url = ")
+        toml.write_toml_basic_str(mut out, req.url)
+        out.push_byte(10u8)
+        if req.description.len() > 0u64 {
+            out.push_str("description = ")
+            toml.write_toml_basic_str(mut out, req.description)
+            out.push_byte(10u8)
+        }
+        if req.body.len() > 0u64 {
+            out.push_str("body = ")
+            toml.write_toml_basic_str(mut out, req.body)
+            out.push_byte(10u8)
+        }
+        if req.headers.len() > 0u64 {
+            out.push_str("[request.headers]\n")
+            for h in req.headers {
+                toml.write_toml_key_seg(mut out, h.name)
+                out.push_str(" = ")
+                toml.write_toml_basic_str(mut out, h.value)
+                out.push_byte(10u8)
+            }
+        }
+    }
+
+    out.to_str() ?? ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ResponseDiff {
+    pub left_status: u16,
+    pub right_status: u16,
+    pub left_total_ns: u64,
+    pub right_total_ns: u64,
+    pub status_changed: bool,
+    pub body_changed: bool,
+    pub added_lines: u64,
+    pub deleted_lines: u64,
+    pub truncated: bool = false,
+    pub unified_diff: str,
+}
+
+priv fn should_ignore_key(key: str, full_path: str, ignore_fields: [str]) -> bool {
+    for pat in ignore_fields {
+        let clean = if pat.starts_with("$.") {
+            let pb: [u8] = pat
+            std.text.from_utf8_slice(pb[2..pb.len()]) ?? pat
+        } else {
+            pat
+        }
+        if key == clean || full_path == clean {
+            return true
+        }
+    }
+    false
+}
+
+priv fn write_filtered_json(
+    cur: std.json.Cursor,
+    prefix: str,
+    ignore_fields: [str],
+    mut out: std.bytes.Bytes,
+) fails { std.json.Bad } {
+    let k = cur.kind()?
+    match k {
+        .Object => {
+            out.push_byte(123u8)
+            let iter = cur
+            let first = true
+            while true {
+                let nf = iter.next_field()?
+                if nf is .Some(f) {
+                    let key_s = if f.key_raw.len() >= 2u64 && f.key_raw[0] == 34u8 {
+                        std.text.from_utf8_slice(f.key_raw[1..f.key_raw.len() - 1u64]) ?? ""
+                    } else {
+                        std.text.from_utf8_slice(f.key_raw) ?? ""
+                    }
+                    let full = if prefix.len() == 0u64 { key_s.clone() } else { "$prefix.$key_s" }
+                    if !should_ignore_key(key_s, full, ignore_fields) {
+                        if !first {
+                            out.push_byte(44u8)
+                        }
+                        first = false
+                        let has_quotes = f.key_raw.len() > 0u64 && f.key_raw[0] == 34u8
+                        if !has_quotes {
+                            out.push_byte(34u8)
+                        }
+                        out.push_bytes(f.key_raw)
+                        if !has_quotes {
+                            out.push_byte(34u8)
+                        }
+                        out.push_byte(58u8)
+                        write_filtered_json(f.value, full, ignore_fields, mut out)?
+                    }
+                } else {
+                    break
+                }
+            }
+            out.push_byte(125u8)
+        }
+        .Array => {
+            out.push_byte(91u8)
+            let iter = cur
+            let first = true
+            while true {
+                let ne = iter.next_elem()?
+                if ne is .Some(el) {
+                    if !first {
+                        out.push_byte(44u8)
+                    }
+                    first = false
+                    write_filtered_json(el, prefix, ignore_fields, mut out)?
+                } else {
+                    break
+                }
+            }
+            out.push_byte(93u8)
+        }
+        _ => {
+            out.push_bytes(cur.raw()?)
+        }
+    }
+}
+
+/// Normalizes a JSON body (pretty-printed, with optional ignored keys/paths removed).
+/// Falls back to the raw text for non-JSON payloads.
+pub fn normalize_json_for_diff(raw: str, ignore_fields: [str]) -> str {
+    let source = if ignore_fields.len() > 0u64 {
+        let rb: [u8] = raw
+        let filtered = std.bytes.Bytes.with_capacity(rb.len())
+        let ok = try {
+            write_filtered_json(std.json.Cursor.new(rb), "", ignore_fields, mut filtered)?
+            true
+        } catch {
+            std.json.Bad { .. } => false
+        }
+        if ok { filtered.to_str() ?? raw.clone() } else { raw.clone() }
+    } else {
+        raw.clone()
+    }
+    try { std.json.format_pretty(source)? } catch { std.json.Bad { .. } => source }
+}
+
+/// Computes a structural diff between two HTTP responses with optional ignored JSON
+/// fields/paths (e.g., `timestamp`, `meta.request_id`) and a maximum diff byte budget.
+pub fn diff_responses_with_options(
+    left_label: str,
+    left: ResponseData,
+    right_label: str,
+    right: ResponseData,
+    ignore_fields: [str],
+    max_diff_bytes: u64,
+) -> ResponseDiff {
+    let left_norm = normalize_json_for_diff(left.body_text(), ignore_fields)
+    let right_norm = normalize_json_for_diff(right.body_text(), ignore_fields)
+
+    let a_bytes: [u8] = left_norm
+    let b_bytes: [u8] = right_norm
+    let cmp = diff.compare(a_bytes, b_bytes, diff.Options {}, 3u64)
+    let st = cmp.visible_stats(a_bytes, b_bytes)
+    let unified = if cmp.changed(a_bytes, b_bytes) {
+        let buf = diff.format_unified(a_bytes, b_bytes, left_label, right_label, 3u64)
+        buf.to_str() ?? ""
+    } else {
+        ""
+    }
+    let truncated = false
+    if max_diff_bytes > 0u64 && unified.len() > max_diff_bytes {
+        truncated = true
+        let ub: [u8] = unified
+        let cut = max_diff_bytes
+        while cut > 0u64 && (ub[cut] & 192u8) == 128u8 {
+            cut -= 1u64
+        }
+        let head = std.text.from_utf8_slice(ub[0..cut]) ?? ""
+        unified = "$head\n... (diff truncated at $max_diff_bytes bytes)"
+    }
+
+    ResponseDiff {
+        left_status: left.status,
+        right_status: right.status,
+        left_total_ns: left.timing.total_ns,
+        right_total_ns: right.timing.total_ns,
+        status_changed: left.status != right.status,
+        body_changed: cmp.changed(a_bytes, b_bytes),
+        added_lines: st.added,
+        deleted_lines: st.deleted,
+        truncated,
+        unified_diff: unified,
+    }
+}
+
+/// Computes a structural diff between two HTTP responses, pretty-formatting JSON bodies
+/// first so key/value changes stand out cleanly rather than minified single-line noise.
+pub fn diff_responses(
+    left_label: str,
+    left: ResponseData,
+    right_label: str,
+    right: ResponseData,
+) -> ResponseDiff {
+    let empty: Vec<str> = []
+    diff_responses_with_options(left_label, left, right_label, right, empty.view_of(), 0u64)
+}

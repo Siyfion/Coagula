@@ -1,0 +1,805 @@
+namespace coagula.core
+
+@derive(Copy, Eq, Show)
+pub struct ShapeOptions {
+    pub max_depth: u64 = 4u64,
+    pub max_fields: u64 = 24u64,
+    pub max_sample_chars: u64 = 36u64,
+    pub show_samples: bool = true,
+    pub sample_array_elems: u64 = 8u64,
+    pub max_output_bytes: u64 = 0u64,
+}
+
+priv struct MergedField {
+    pub key: str,
+    pub present_count: u64,
+    pub saw_null: bool,
+    pub saw_non_null: bool,
+    pub sample_shape: str,
+}
+
+priv fn fail_bad_json() fails { std.json.Bad } {
+    let empty: [u8] = ""
+    let pos: u64 = 0u64
+    std.json.skip_value_at(empty, mut pos, 0u64)?
+}
+
+/// Extracts a compact, token-efficient schema summary directly from raw JSON bytes
+/// in a single zero-DOM pass using `std.json.skip_value_at` (no intermediate DOM
+/// allocation and no double-scanning of large arrays). Samples up to
+/// `sample_array_elems` items in arrays to detect optional (`?`) and nullable (`| null`)
+/// fields on sparse real-world APIs.
+pub fn extract_json_shape(bytes: [u8], options: ShapeOptions = ShapeOptions {}) -> str fails { std.json.Bad } {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    let at = std.json.skip_ws(bytes, 0u64)
+    if at >= bytes.len() {
+        fail_bad_json()?
+    }
+    write_shape_at(bytes, mut at, 0u64, options, mut out)?
+    let text = out.into_str() ?? ""
+    if options.max_output_bytes > 0u64 && text.len() > options.max_output_bytes {
+        let tb: [u8] = text
+        let cut = options.max_output_bytes
+        while cut > 0u64 && (tb[cut] & 192u8) == 128u8 {
+            cut -= 1u64
+        }
+        let head = std.text.from_utf8_slice(tb[0..cut]) ?? ""
+        return "$head\n... (shape truncated at ${options.max_output_bytes} bytes; use max_depth or coagula_inspect path)"
+    }
+    text
+}
+
+priv fn push_indent(mut out: std.bytes.Bytes, depth: u64) {
+    for _ in 0..depth {
+        out.push_str("  ")
+    }
+}
+
+priv fn is_float_raw(raw: [u8]) -> bool {
+    std.bytes.find_byte3(raw, 0u64, raw.len(), 46u8, 101u8, 69u8) < raw.len()
+}
+
+priv fn push_bounded_str_sample(raw: [u8], max_chars: u64, mut out: std.bytes.Bytes) {
+    out.push_str(" (")
+    let lim = if raw.len() > max_chars + 2u64 { max_chars + 1u64 } else { raw.len() }
+    let safe_lim = lim
+    // Ensure we do not split a UTF-8 sequence when truncating raw bytes
+    while safe_lim > 1u64 && safe_lim < raw.len() && (raw[safe_lim] & 192u8) == 128u8 {
+        safe_lim -= 1u64
+    }
+    out.push_bytes(raw[0..safe_lim])
+    if safe_lim < raw.len() {
+        out.push_str("...\"")
+    }
+    out.push_byte(41u8)
+}
+
+priv fn unquote_key_raw(raw: [u8]) -> str {
+    if raw.len() >= 2u64 && raw[0] == 34u8 && raw[raw.len() - 1u64] == 34u8 {
+        return std.text.from_utf8_slice(raw[1..raw.len() - 1u64]) ?? ""
+    }
+    std.text.from_utf8_slice(raw) ?? ""
+}
+
+priv fn key_matches_raw(key: str, raw: [u8]) -> bool {
+    let kb: [u8] = key
+    if raw.len() >= 2u64 && raw[0] == 34u8 && raw[raw.len() - 1u64] == 34u8 {
+        return std.bytes.eq(kb, raw[1..raw.len() - 1u64])
+    }
+    std.bytes.eq(kb, raw)
+}
+
+priv fn shape_to_str_at(bytes: [u8], mut at: u64, depth: u64, options: ShapeOptions) -> str fails { std.json.Bad } {
+    let tmp = std.bytes.Bytes.with_capacity(64u64)
+    write_shape_at(bytes, mut at, depth, options, mut tmp)?
+    tmp.into_str() ?? ""
+}
+
+/// Parses a JSON object key string and the following `:`, advancing `at` to the value start.
+/// Returns the raw quoted key slice `bytes[key_start..key_end]`.
+priv fn parse_obj_key_colon(bytes: [u8], mut at: u64, depth: u64) -> [u8] from { bytes } fails { std.json.Bad } {
+    let n = bytes.len()
+    if at >= n || bytes[at] != 34u8 {
+        fail_bad_json()?
+    }
+    let ks = at
+    std.json.skip_value_at(bytes, mut at, depth)?
+    let ke = at
+    at = std.json.skip_ws(bytes, at)
+    if at >= n || bytes[at] != 58u8 {
+        fail_bad_json()?
+    }
+    at = std.json.skip_ws(bytes, at + 1u64)
+    if at >= n {
+        fail_bad_json()?
+    }
+    bytes[ks..ke]
+}
+
+priv fn write_merged_array_objects(
+    bytes: [u8],
+    mut at: u64,
+    depth: u64,
+    options: ShapeOptions,
+    mut out: std.bytes.Bytes,
+) fails { std.json.Bad } {
+    let n = bytes.len()
+    let max_sample = if options.sample_array_elems == 0u64 { 1u64 } else { options.sample_array_elems }
+    let init_cap = if options.max_fields < 16u64 { options.max_fields } else { 16u64 }
+    let fields: Vec<MergedField> = Vec.with_capacity<MergedField>(init_cap)
+    let sampled_objs: u64 = 0u64
+    let saw_other_kind = false
+    let total_elems: u64 = 0u64
+
+    // Caller verified bytes[at] is first element inside '['
+    while true {
+        if total_elems < max_sample {
+            total_elems += 1u64
+            if at < n && bytes[at] == 123u8 {
+                sampled_objs += 1u64
+                at = std.json.skip_ws(bytes, at + 1u64)
+                if at < n && bytes[at] == 125u8 {
+                    at += 1u64
+                } else {
+                    while true {
+                        let key_raw = parse_obj_key_colon(bytes, mut at, depth + 2u64)?
+                        let is_null = at < n && bytes[at] == 110u8
+                        let found = for mf in mut fields {
+                            if key_matches_raw(mf.key, key_raw) {
+                                mf.present_count += 1u64
+                                if is_null {
+                                    mf.saw_null = true
+                                    std.json.skip_value_at(bytes, mut at, depth + 2u64)?
+                                } else {
+                                    if !mf.saw_non_null {
+                                        mf.sample_shape = shape_to_str_at(bytes, mut at, depth + 2u64, options)?
+                                    } else {
+                                        std.json.skip_value_at(bytes, mut at, depth + 2u64)?
+                                    }
+                                    mf.saw_non_null = true
+                                }
+                                break true
+                            }
+                        } else {
+                            false
+                        }
+                        if !found {
+                            if fields.len() < options.max_fields + 1u64 {
+                                let shape_s = if is_null {
+                                    std.json.skip_value_at(bytes, mut at, depth + 2u64)?
+                                    "null"
+                                } else {
+                                    shape_to_str_at(bytes, mut at, depth + 2u64, options)?
+                                }
+                                fields.push(MergedField {
+                                    key: unquote_key_raw(key_raw),
+                                    present_count: 1u64,
+                                    saw_null: is_null,
+                                    saw_non_null: !is_null,
+                                    sample_shape: shape_s,
+                                })
+                            } else {
+                                std.json.skip_value_at(bytes, mut at, depth + 2u64)?
+                            }
+                        }
+                        at = std.json.skip_ws(bytes, at)
+                        if at >= n {
+                            fail_bad_json()?
+                        }
+                        let sep = bytes[at]
+                        if sep == 125u8 {
+                            at += 1u64
+                            break
+                        }
+                        if sep != 44u8 {
+                            fail_bad_json()?
+                        }
+                        at = std.json.skip_ws(bytes, at + 1u64)
+                    }
+                }
+            } else {
+                saw_other_kind = true
+                std.json.skip_value_at(bytes, mut at, depth + 1u64)?
+            }
+        } else {
+            // Fast tight loop for all remaining elements beyond sample_array_elems
+            std.json.skip_value_at(bytes, mut at, depth + 1u64)?
+            total_elems += 1u64
+        }
+
+        at = if at < n && (bytes[at] == 44u8 || bytes[at] == 93u8) { at } else { std.json.skip_ws(bytes, at) }
+        if at >= n {
+            fail_bad_json()?
+        }
+        let next_ch = bytes[at]
+        if next_ch == 93u8 {
+            at += 1u64
+            break
+        }
+        if next_ch != 44u8 {
+            fail_bad_json()?
+        }
+        at += 1u64
+        if at < n && bytes[at] <= 32u8 {
+            at = std.json.skip_ws(bytes, at)
+        }
+        if total_elems >= max_sample {
+            // Dedicated tight loop for remaining elements (no per-element branch on max_sample)
+            while true {
+                std.json.skip_value_at(bytes, mut at, depth + 1u64)?
+                total_elems += 1u64
+                if at < n && bytes[at] <= 32u8 {
+                    at = std.json.skip_ws(bytes, at)
+                }
+                if at >= n {
+                    fail_bad_json()?
+                }
+                let ch2 = bytes[at]
+                if ch2 == 93u8 {
+                    at += 1u64
+                    break
+                }
+                if ch2 != 44u8 {
+                    fail_bad_json()?
+                }
+                at += 1u64
+                if at < n && bytes[at] <= 32u8 {
+                    at = std.json.skip_ws(bytes, at)
+                }
+            }
+            break
+        }
+    }
+
+    out.push_str("[{\n")
+    let shown: u64 = 0u64
+    for mf in fields {
+        if shown >= options.max_fields {
+            break
+        }
+        push_indent(mut out, depth + 2u64)
+        out.push_byte(34u8)
+        out.push_str(mf.key)
+        out.push_byte(34u8)
+        if mf.present_count < sampled_objs {
+            out.push_byte(63u8)
+        }
+        out.push_str(": ")
+        if mf.saw_non_null {
+            out.push_str(mf.sample_shape)
+            if mf.saw_null {
+                out.push_str(" | null")
+            }
+        } else {
+            out.push_str("null")
+        }
+        out.push_byte(10u8)
+        shown += 1u64
+    }
+    if fields.len() > options.max_fields {
+        push_indent(mut out, depth + 2u64)
+        out.push_str("... (+more fields)\n")
+    }
+    push_indent(mut out, depth + 1u64)
+    out.push_byte(125u8)
+    if saw_other_kind {
+        out.push_str(" | mixed")
+    }
+    out.push_str("; len=")
+    out.push_u64(total_elems)
+    out.push_byte(93u8)
+}
+
+priv fn write_shape_at(
+    bytes: [u8],
+    mut at: u64,
+    depth: u64,
+    options: ShapeOptions,
+    mut out: std.bytes.Bytes,
+) fails { std.json.Bad } {
+    let n = bytes.len()
+    at = std.json.skip_ws(bytes, at)
+    if at >= n {
+        fail_bad_json()?
+    }
+    if options.max_output_bytes > 0u64 && out.len() > options.max_output_bytes + 64u64 {
+        std.json.skip_value_at(bytes, mut at, depth)?
+        return
+    }
+    let ch = bytes[at]
+    if ch == 110u8 {
+        // null
+        std.json.skip_value_at(bytes, mut at, depth)?
+        out.push_str("null")
+    } else if ch == 116u8 || ch == 102u8 {
+        // true / false
+        let vs = at
+        std.json.skip_value_at(bytes, mut at, depth)?
+        out.push_str("bool")
+        if options.show_samples {
+            out.push_str(" (")
+            out.push_bytes(bytes[vs..at])
+            out.push_byte(41u8)
+        }
+    } else if ch == 34u8 {
+        // string
+        let vs = at
+        std.json.skip_value_at(bytes, mut at, depth)?
+        out.push_str("str")
+        if options.show_samples {
+            push_bounded_str_sample(bytes[vs..at], options.max_sample_chars, mut out)
+        }
+    } else if ch == 91u8 {
+        // array
+        if depth >= options.max_depth {
+            std.json.skip_value_at(bytes, mut at, depth)?
+            out.push_str("[...]")
+            return
+        }
+        at = std.json.skip_ws(bytes, at + 1u64)
+        if at >= n {
+            fail_bad_json()?
+        }
+        if bytes[at] == 93u8 {
+            at += 1u64
+            out.push_str("[] (len=0)")
+            return
+        }
+        if bytes[at] == 123u8 && options.sample_array_elems > 1u64 && depth + 1u64 < options.max_depth {
+            write_merged_array_objects(bytes, mut at, depth, options, mut out)?
+        } else {
+            out.push_byte(91u8)
+            write_shape_at(bytes, mut at, depth + 1u64, options, mut out)?
+            let count: u64 = 1u64
+            while true {
+                at = std.json.skip_ws(bytes, at)
+                if at >= n {
+                    fail_bad_json()?
+                }
+                let sep = bytes[at]
+                if sep == 93u8 {
+                    at += 1u64
+                    break
+                }
+                if sep != 44u8 {
+                    fail_bad_json()?
+                }
+                at = std.json.skip_ws(bytes, at + 1u64)
+                std.json.skip_value_at(bytes, mut at, depth + 1u64)?
+                count += 1u64
+            }
+            out.push_str("; len=")
+            out.push_u64(count)
+            out.push_byte(93u8)
+        }
+    } else if ch == 123u8 {
+        // object
+        if depth >= options.max_depth {
+            std.json.skip_value_at(bytes, mut at, depth)?
+            out.push_str("{...}")
+            return
+        }
+        at = std.json.skip_ws(bytes, at + 1u64)
+        if at >= n {
+            fail_bad_json()?
+        }
+        out.push_str("{\n")
+        let shown: u64 = 0u64
+        let total: u64 = 0u64
+        if bytes[at] == 125u8 {
+            at += 1u64
+        } else {
+            while true {
+                let key_raw = parse_obj_key_colon(bytes, mut at, depth + 1u64)?
+                total += 1u64
+                if shown < options.max_fields {
+                    push_indent(mut out, depth + 1u64)
+                    out.push_bytes(key_raw)
+                    out.push_str(": ")
+                    write_shape_at(bytes, mut at, depth + 1u64, options, mut out)?
+                    out.push_byte(10u8)
+                    shown += 1u64
+                } else {
+                    std.json.skip_value_at(bytes, mut at, depth + 1u64)?
+                }
+                at = std.json.skip_ws(bytes, at)
+                if at >= n {
+                    fail_bad_json()?
+                }
+                let sep = bytes[at]
+                if sep == 125u8 {
+                    at += 1u64
+                    break
+                }
+                if sep != 44u8 {
+                    fail_bad_json()?
+                }
+                at = std.json.skip_ws(bytes, at + 1u64)
+            }
+        }
+        if total > shown {
+            push_indent(mut out, depth + 1u64)
+            out.push_str("... (+")
+            out.push_u64(total - shown)
+            out.push_str(" more fields)\n")
+        }
+        push_indent(mut out, depth)
+        out.push_byte(125u8)
+    } else if ch == 45u8 || (ch >= 48u8 && ch <= 57u8) {
+        // number
+        let vs = at
+        std.json.skip_value_at(bytes, mut at, depth)?
+        let raw = bytes[vs..at]
+        if is_float_raw(raw) {
+            out.push_str("float")
+        } else {
+            out.push_str("int")
+        }
+        if options.show_samples {
+            out.push_str(" (")
+            out.push_bytes(raw)
+            out.push_byte(41u8)
+        }
+    } else {
+        fail_bad_json()?
+    }
+}
+
+@derive(Eq, Show)
+pub enum ExtractError {
+    BadJson { message: str },
+    NotFound { path: str, available_keys: Vec<str> },
+    InvalidPath { path: str },
+}
+
+priv fn collect_object_keys_at(bytes: [u8], start_at: u64, max_keys: u64) -> Vec<str> {
+    let keys: Vec<str> = []
+    let n = bytes.len()
+    let at = std.json.skip_ws(bytes, start_at)
+    if at >= n || bytes[at] != 123u8 {
+        return keys
+    }
+    at = std.json.skip_ws(bytes, at + 1u64)
+    if at >= n || bytes[at] == 125u8 {
+        return keys
+    }
+    while keys.len() < max_keys {
+        let key_opt: Option<[u8]> = try { .Some(parse_obj_key_colon(bytes, mut at, 1u64)?) } catch {
+            std.json.Bad { .. } => .None
+        }
+        if key_opt is .Some(key_raw) {
+            keys.push(unquote_key_raw(key_raw))
+            let ok = try {
+                std.json.skip_value_at(bytes, mut at, 1u64)?
+                true
+            } catch {
+                std.json.Bad { .. } => false
+            }
+            if !ok {
+                break
+            }
+            at = std.json.skip_ws(bytes, at)
+            if at >= n || bytes[at] != 44u8 {
+                break
+            }
+            at = std.json.skip_ws(bytes, at + 1u64)
+        } else {
+            break
+        }
+    }
+    keys
+}
+
+priv fn parse_u64_slice(s: [u8], path: str) -> u64 fails { ExtractError } {
+    if s.len() == 0u64 {
+        fail .InvalidPath { path: path.clone() }
+    }
+    let at: u64 = 0u64
+    let v = try { std.bytes.parse_u64(s, 10u8, mut at)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail .InvalidPath { path: path.clone() }
+    }
+    if at != s.len() {
+        fail .InvalidPath { path: path.clone() }
+    }
+    v
+}
+
+priv fn count_array_at(bytes: [u8], arr_start: u64, path: str) -> u64 fails { ExtractError } {
+    let n = bytes.len()
+    let at = std.json.skip_ws(bytes, arr_start)
+    if at >= n || bytes[at] != 91u8 {
+        fail .NotFound { path: path.clone(), available_keys: collect_object_keys_at(bytes, arr_start, 16u64) }
+    }
+    at = std.json.skip_ws(bytes, at + 1u64)
+    if at >= n {
+        fail .BadJson { message: "unexpected EOF in array" }
+    }
+    if bytes[at] == 93u8 {
+        return 0u64
+    }
+    let count: u64 = 0u64
+    while true {
+        try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
+            e => fail .BadJson { message: e.format() }
+        }
+        count += 1u64
+        at = std.json.skip_ws(bytes, at)
+        if at >= n {
+            fail .BadJson { message: "unexpected EOF in array" }
+        }
+        if bytes[at] == 93u8 {
+            break
+        }
+        if bytes[at] != 44u8 {
+            fail .BadJson { message: "expected ',' or ']' in array" }
+        }
+        at = std.json.skip_ws(bytes, at + 1u64)
+    }
+    count
+}
+
+priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) -> str fails { ExtractError } {
+    let blen = bytes.len()
+    let cur_at = std.json.skip_ws(bytes, val_at)
+    if cur_at >= blen {
+        fail .BadJson { message: "unexpected EOF" }
+    }
+    let n = b.len()
+    let i = pos
+    while i < n && b[i] == 46u8 {
+        i += 1u64
+    }
+    if i >= n {
+        let end = cur_at
+        try { std.json.skip_value_at(bytes, mut end, 0u64)? } catch {
+            e => fail .BadJson { message: e.format() }
+        }
+        return std.text.from_utf8_slice(bytes[cur_at..end]) ?? ""
+    }
+    if b[i] == 91u8 {
+        let start = i + 1u64
+        let j = std.bytes.find_byte(b, start, n, 93u8)
+        if j >= n {
+            fail .InvalidPath { path: path.clone() }
+        }
+        let idx_slice = b[start..j]
+        let rest_pos = j + 1u64
+
+        if bytes[cur_at] != 91u8 {
+            fail .NotFound { path: path.clone(), available_keys: collect_object_keys_at(bytes, cur_at, 16u64) }
+        }
+
+        // Wildcard [*]
+        if idx_slice.len() == 1u64 && idx_slice[0] == 42u8 {
+            let at = std.json.skip_ws(bytes, cur_at + 1u64)
+            if at >= blen {
+                fail .BadJson { message: "unexpected EOF in array" }
+            }
+            if bytes[at] == 93u8 {
+                return "[]"
+            }
+            let out = std.bytes.Bytes.with_capacity(128u64)
+            out.push_byte(91u8)
+            let idx: u64 = 0u64
+            while true {
+                if idx > 0u64 {
+                    out.push_byte(44u8)
+                }
+                let val = extract_path_at(bytes, at, path, b, rest_pos)?
+                out.push_str(val)
+                try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
+                    e => fail .BadJson { message: e.format() }
+                }
+                idx += 1u64
+                at = std.json.skip_ws(bytes, at)
+                if at >= blen {
+                    fail .BadJson { message: "unexpected EOF in array" }
+                }
+                if bytes[at] == 93u8 {
+                    break
+                }
+                if bytes[at] != 44u8 {
+                    fail .BadJson { message: "expected ',' or ']' in array" }
+                }
+                at = std.json.skip_ws(bytes, at + 1u64)
+            }
+            out.push_byte(93u8)
+            return out.into_str() ?? "[]"
+        }
+
+        // Slice [a:b] — single pass, stops immediately at upper bound
+        let colon = std.bytes.find_byte(idx_slice, 0u64, idx_slice.len(), 58u8)
+        if colon < idx_slice.len() {
+            if std.bytes.find_byte(idx_slice, colon + 1u64, idx_slice.len(), 58u8) < idx_slice.len() {
+                fail .InvalidPath { path: path.clone() }
+            }
+            let left_part = idx_slice[0..colon]
+            let right_part = idx_slice[(colon + 1u64)..idx_slice.len()]
+            let s_from: u64 = if left_part.len() == 0u64 {
+                0u64
+            } else {
+                parse_u64_slice(left_part, path)?
+            }
+            let has_to = right_part.len() > 0u64
+            let s_to: u64 = if has_to {
+                parse_u64_slice(right_part, path)?
+            } else {
+                std.u64.MAX
+            }
+            let at = std.json.skip_ws(bytes, cur_at + 1u64)
+            if at >= blen {
+                fail .BadJson { message: "unexpected EOF in array" }
+            }
+            if bytes[at] == 93u8 {
+                return "[]"
+            }
+            let out = std.bytes.Bytes.with_capacity(128u64)
+            out.push_byte(91u8)
+            let idx: u64 = 0u64
+            let first = true
+            while !has_to || idx < s_to {
+                if idx >= s_from {
+                    if !first {
+                        out.push_byte(44u8)
+                    }
+                    first = false
+                    let val = extract_path_at(bytes, at, path, b, rest_pos)?
+                    out.push_str(val)
+                }
+                try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
+                    e => fail .BadJson { message: e.format() }
+                }
+                idx += 1u64
+                if has_to && idx >= s_to {
+                    break
+                }
+                at = std.json.skip_ws(bytes, at)
+                if at >= blen {
+                    fail .BadJson { message: "unexpected EOF in array" }
+                }
+                if bytes[at] == 93u8 {
+                    break
+                }
+                if bytes[at] != 44u8 {
+                    fail .BadJson { message: "expected ',' or ']' in array" }
+                }
+                at = std.json.skip_ws(bytes, at + 1u64)
+            }
+            out.push_byte(93u8)
+            return out.into_str() ?? "[]"
+        }
+
+        // Negative index [-1] — single pass!
+        if idx_slice.len() > 1u64 && idx_slice[0] == 45u8 {
+            let mag = parse_u64_slice(idx_slice[1..idx_slice.len()], path)?
+            if mag == 0u64 {
+                fail .NotFound { path: path.clone(), available_keys: [] }
+            }
+            if mag == 1u64 {
+                let at = std.json.skip_ws(bytes, cur_at + 1u64)
+                if at >= blen {
+                    fail .BadJson { message: "unexpected EOF in array" }
+                }
+                if bytes[at] == 93u8 {
+                    fail .NotFound { path: path.clone(), available_keys: [] }
+                }
+                let last_off = at
+                while true {
+                    last_off = at
+                    try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
+                        e => fail .BadJson { message: e.format() }
+                    }
+                    at = std.json.skip_ws(bytes, at)
+                    if at >= blen {
+                        fail .BadJson { message: "unexpected EOF in array" }
+                    }
+                    if bytes[at] == 93u8 {
+                        break
+                    }
+                    if bytes[at] != 44u8 {
+                        fail .BadJson { message: "expected ',' or ']' in array" }
+                    }
+                    at = std.json.skip_ws(bytes, at + 1u64)
+                }
+                return extract_path_at(bytes, last_off, path, b, rest_pos)?
+            }
+            let total = count_array_at(bytes, cur_at, path)?
+            if mag > total {
+                fail .NotFound { path: path.clone(), available_keys: [] }
+            }
+            let target_idx = total - mag
+            let at = std.json.skip_ws(bytes, cur_at + 1u64)
+            for _ in 0..target_idx {
+                try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
+                    e => fail .BadJson { message: e.format() }
+                }
+                at = std.json.skip_ws(bytes, at)
+                if at >= blen || bytes[at] != 44u8 {
+                    fail .BadJson { message: "unexpected end of array" }
+                }
+                at = std.json.skip_ws(bytes, at + 1u64)
+            }
+            return extract_path_at(bytes, at, path, b, rest_pos)?
+        }
+
+        // Direct positive index [k]
+        let idx = parse_u64_slice(idx_slice, path)?
+        let at = std.json.skip_ws(bytes, cur_at + 1u64)
+        if at >= blen {
+            fail .BadJson { message: "unexpected EOF in array" }
+        }
+        if bytes[at] == 93u8 {
+            fail .NotFound { path: path.clone(), available_keys: [] }
+        }
+        for _ in 0..idx {
+            try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
+                e => fail .BadJson { message: e.format() }
+            }
+            if at < blen && bytes[at] <= 32u8 {
+                at = std.json.skip_ws(bytes, at)
+            }
+            if at >= blen {
+                fail .BadJson { message: "unexpected EOF in array" }
+            }
+            if bytes[at] == 93u8 {
+                fail .NotFound { path: path.clone(), available_keys: [] }
+            }
+            if bytes[at] != 44u8 {
+                fail .BadJson { message: "expected ',' or ']' in array" }
+            }
+            at += 1u64
+            if at < blen && bytes[at] <= 32u8 {
+                at = std.json.skip_ws(bytes, at)
+            }
+        }
+        return extract_path_at(bytes, at, path, b, rest_pos)?
+    }
+
+    // Object field lookup — zero allocation key comparison!
+    let start = i
+    let j = std.bytes.find_byte2(b, start, n, 46u8, 91u8)
+    let want_key = b[start..j]
+    if bytes[cur_at] != 123u8 {
+        fail .NotFound { path: path.clone(), available_keys: [] }
+    }
+    let at = std.json.skip_ws(bytes, cur_at + 1u64)
+    if at >= blen {
+        fail .BadJson { message: "unexpected EOF in object" }
+    }
+    if bytes[at] != 125u8 {
+        while true {
+            let key_raw = try { parse_obj_key_colon(bytes, mut at, 1u64)? } catch {
+                e => fail .BadJson { message: e.format() }
+            }
+            if key_raw.len() >= 2u64 && std.bytes.eq(key_raw[1..(key_raw.len() - 1u64)], want_key) {
+                return extract_path_at(bytes, at, path, b, j)?
+            }
+            try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
+                e => fail .BadJson { message: e.format() }
+            }
+            at = std.json.skip_ws(bytes, at)
+            if at >= blen {
+                fail .BadJson { message: "unexpected EOF in object" }
+            }
+            if bytes[at] == 125u8 {
+                break
+            }
+            if bytes[at] != 44u8 {
+                fail .BadJson { message: "expected ',' or '}' in object" }
+            }
+            at = std.json.skip_ws(bytes, at + 1u64)
+        }
+    }
+    fail .NotFound { path: path.clone(), available_keys: collect_object_keys_at(bytes, cur_at, 16u64) }
+}
+
+/// Extracts a raw JSON value at a dotted/indexed path such as `data.items[0].name`,
+/// `items[-1].id`, `items[*].name`, or `items[0:5].id` directly in a single zero-DOM pass.
+pub fn extract_json_path(bytes: [u8], path: str) -> str fails { ExtractError } {
+    let b: [u8] = path
+    let i: u64 = 0u64
+    if i < b.len() && b[i] == 36u8 {
+        i += 1u64
+    }
+    extract_path_at(bytes, 0u64, path, b, i)?
+}

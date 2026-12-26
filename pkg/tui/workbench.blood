@@ -1,0 +1,524 @@
+namespace coagula.tui
+
+// Obsidian & Arterial Crimson palette
+pub const COL_VOID: u32 = 0x08080Au32
+pub const COL_SURFACE: u32 = 0x0F0F13u32
+pub const COL_WELL: u32 = 0x14141Au32
+pub const COL_BORDER: u32 = 0x22222Cu32
+pub const COL_CRIMSON: u32 = 0xE11D48u32
+pub const COL_CRIMSON_HOT: u32 = 0xFB2C56u32
+pub const COL_TEXT: u32 = 0xF4F4F6u32
+pub const COL_MUTED: u32 = 0x8E8E9Eu32
+pub const COL_OK: u32 = 0x22C55Eu32
+pub const COL_WARN: u32 = 0xF59E0Bu32
+pub const COL_ERR: u32 = 0xEF4444u32
+pub const COL_INFO: u32 = 0x38BDF8u32
+
+@derive(Copy, Eq, Show)
+pub enum ResponseTab {
+    Body,
+    Shape,
+    Headers,
+    Bench,
+    Curl,
+}
+
+@derive(Copy, Eq, Show)
+pub enum WorkbenchMsg {
+    SelectRequest { idx: u64 },
+    CycleMethod,
+    SendRequest,
+    RunBench,
+    SetTab { tab: ResponseTab },
+    NextEnv,
+    Quit,
+}
+
+pub struct WorkbenchState {
+    pub collection: coagula.core.Collection,
+    pub selected_idx: u64 = 0u64,
+    pub env_idx: u64 = 0u64,
+    pub active_tab: ResponseTab = .Body,
+    pub active_req: coagula.core.RequestSpec = coagula.core.RequestSpec.new(.Get, "http://127.0.0.1:8787/v1/users"),
+    pub last_response: Option<coagula.core.ResponseData> = .None,
+    pub last_shape: str = "",
+    pub last_bench: Option<coagula.core.BenchReport> = .None,
+    pub status_line: str = "READY  |  Press SEND or BENCH 100x",
+    pub secrets_redacted: u64 = 0u64,
+}
+
+pub fn WorkbenchState.from_collection(move col: coagula.core.Collection) -> WorkbenchState {
+    let active = if col.requests.len() > 0u64 {
+        col.requests[0].clone()
+    } else {
+        coagula.core.RequestSpec.new(.Get, "http://127.0.0.1:8787/v1/users")
+    }
+    WorkbenchState {
+        collection: col,
+        active_req: active,
+    }
+}
+
+pub fn WorkbenchState.current_env(s: WorkbenchState) -> coagula.core.Environment {
+    if s.collection.envs.len() > 0u64 && s.env_idx < s.collection.envs.len() {
+        s.collection.envs[s.env_idx].clone()
+    } else {
+        coagula.core.Environment.new("default")
+    }
+}
+
+pub fn next_method(m: coagula.core.HttpMethod) -> coagula.core.HttpMethod {
+    match m {
+        .Get => .Post
+        .Post => .Put
+        .Put => .Patch
+        .Patch => .Delete
+        .Delete => .Head
+        .Head => .Options
+        .Options => .Get
+    }
+}
+
+priv fn method_color(m: coagula.core.HttpMethod) -> tui.Color {
+    match m {
+        .Get => tui.Color.hex(COL_OK)
+        .Post => tui.Color.hex(COL_CRIMSON)
+        .Put => tui.Color.hex(COL_WARN)
+        .Patch => tui.Color.hex(COL_WARN)
+        .Delete => tui.Color.hex(COL_ERR)
+        .Head => tui.Color.hex(COL_INFO)
+        .Options => tui.Color.hex(COL_MUTED)
+    }
+}
+
+priv fn status_color(code: u16) -> tui.Color {
+    if code >= 200u16 && code < 300u16 {
+        tui.Color.hex(COL_OK)
+    } else if code >= 300u16 && code < 400u16 {
+        tui.Color.hex(COL_INFO)
+    } else if code >= 400u16 && code < 500u16 {
+        tui.Color.hex(COL_WARN)
+    } else {
+        tui.Color.hex(COL_ERR)
+    }
+}
+
+pub fn blood_tui_theme() -> tui.Theme {
+    tui.Theme {
+        sunken: tui.Color.hex(COL_VOID),
+        base: tui.Color.hex(COL_SURFACE),
+        raised: tui.Color.hex(COL_WELL),
+        overlay: tui.Color.hex(COL_WELL),
+        selected: tui.Color.hex(0x2B0B15u32),
+        text: tui.InkPen { foreground: tui.Color.hex(COL_TEXT) },
+        title: tui.InkPen { foreground: tui.Color.hex(COL_CRIMSON) },
+        quiet: tui.InkPen { foreground: tui.Color.hex(COL_MUTED) },
+        faint: tui.InkPen { foreground: tui.Color.hex(0x525260u32) },
+        accent: tui.InkPen { foreground: tui.Color.hex(COL_CRIMSON) },
+        link: tui.InkPen { foreground: tui.Color.hex(COL_INFO) },
+        ok: tui.InkPen { foreground: tui.Color.hex(COL_OK) },
+        warn: tui.InkPen { foreground: tui.Color.hex(COL_WARN) },
+        danger: tui.InkPen { foreground: tui.Color.hex(COL_ERR) },
+        border: tui.Color.hex(COL_BORDER),
+        border_focus: tui.Color.hex(COL_CRIMSON),
+        depth: .Truecolor,
+        mode: .Dark,
+    }
+}
+
+pub fn apply_msg(
+    mut s: WorkbenchState,
+    msg: WorkbenchMsg,
+) -> bool needs { http.Client, std.tasks.Tasks, std.sys.Env } {
+    match msg {
+        .SelectRequest { idx } => {
+            if idx < s.collection.requests.len() {
+                s.selected_idx = idx
+                s.active_req = s.collection.requests[idx].clone()
+                s.status_line = "SELECTED  ${s.active_req.method.as_str()} ${s.active_req.url}"
+            }
+            false
+        }
+        .CycleMethod => {
+            s.active_req.method = next_method(s.active_req.method)
+            false
+        }
+        .NextEnv => {
+            if s.collection.envs.len() > 0u64 {
+                s.env_idx = (s.env_idx + 1u64) % s.collection.envs.len()
+            }
+            false
+        }
+        .SetTab { tab } => {
+            s.active_tab = tab
+            false
+        }
+        .SendRequest => {
+            let env = s.current_env()
+            let unset = coagula.core.hydrate_os_env(mut env)
+            let res = try {
+                coagula.engine.execute_with_env(s.active_req, env)?
+            } catch {
+                e => {
+                    s.status_line = "ERR  $e"
+                    return false
+                }
+            }
+            let shape = try {
+                coagula.core.extract_json_shape(res.response.body.view_of())?
+            } catch {
+                std.json.Bad { .. } => "(non-JSON response)"
+            }
+            s.secrets_redacted = res.secrets_used.len()
+            let warn_suffix = if unset.len() > 0u64 || res.missing_vars.len() > 0u64 {
+                "  |  WARN: unset/missing vars"
+            } else {
+                ""
+            }
+            s.status_line = "${res.response.status} ${res.response.status_text}  |  ${coagula.core.format_duration_ns(res.response.timing.total_ns)}  |  ${coagula.core.format_bytes(res.response.size_bytes)}$warn_suffix"
+            s.last_shape = shape
+            s.last_response = .Some(res.response)
+            false
+        }
+        .RunBench => {
+            let env = s.current_env()
+            let _ = coagula.core.hydrate_os_env(mut env)
+            let resolved = coagula.core.resolve_request(s.active_req, env)
+            let report = coagula.engine.run_bench(resolved.spec, 100u64, 16u64)
+            let rps_w = report.req_per_sec_x10 / 10u64
+            let rps_f = report.req_per_sec_x10 % 10u64
+            s.status_line = "BENCH 100x  |  $rps_w.$rps_f req/s  |  p50 ${coagula.core.format_duration_ns(report.p50_ns)}  |  p99 ${coagula.core.format_duration_ns(report.p99_ns)}"
+            s.last_bench = .Some(report)
+            s.active_tab = .Bench
+            false
+        }
+        .Quit => true
+    }
+}
+
+pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
+    let rss_str = if std.perf.rss_bytes() is .Some(b) {
+        coagula.core.format_bytes(b)
+    } else {
+        "n/a"
+    }
+    let env_name = if s.collection.envs.len() > 0u64 && s.env_idx < s.collection.envs.len() {
+        s.collection.envs[s.env_idx].name.clone()
+    } else {
+        "default"
+    }
+
+    v.col(tui.Box {
+        width: .Fill,
+        height: .Fill,
+        background: tui.Color.hex(COL_VOID),
+    }) { mut v =>
+        // Top Brand & Telemetry Header
+        v.row(tui.Box {
+            width: .Fill,
+            height: .Fixed(3u16),
+            background: tui.Color.hex(COL_SURFACE),
+            border: .Single,
+            border_color: tui.Color.hex(COL_BORDER),
+            gap: 2u8,
+            align: .Center,
+        }) { mut v =>
+            v.text(" COAGULA ", tui.TextOptions {
+                foreground: tui.Color.hex(COL_TEXT),
+                background: tui.Color.hex(COL_CRIMSON),
+                bold: true,
+            })
+            v.text("v${coagula.core.VERSION}", tui.TextOptions {
+                foreground: tui.Color.hex(COL_MUTED),
+            })
+            v.text("collection:${s.collection.name}", tui.TextOptions {
+                foreground: tui.Color.hex(COL_TEXT),
+            })
+            v.button("env_btn", "env:$env_name", .NextEnv, tui.ButtonOptions {
+                foreground: tui.Color.hex(COL_CRIMSON),
+                background: tui.Color.hex(COL_WELL),
+            })
+            v.text("RSS:$rss_str", tui.TextOptions {
+                foreground: tui.Color.hex(COL_MUTED),
+            })
+            v.button("quit_btn", "QUIT", .Quit, tui.ButtonOptions {
+                foreground: tui.Color.hex(COL_MUTED),
+                background: tui.Color.hex(COL_WELL),
+            })
+        }
+
+        // Main Split: Sidebar + Workspace
+        v.row(tui.Box {
+            width: .Fill,
+            height: .Fill,
+            gap: 1u8,
+        }) { mut v =>
+            // Left Sidebar: Collection requests
+            v.col(tui.Box {
+                width: .Fixed(28u16),
+                height: .Fill,
+                background: tui.Color.hex(COL_SURFACE),
+                border: .Single,
+                border_color: tui.Color.hex(COL_BORDER),
+                gap: 0u8,
+            }) { mut v =>
+                v.text(" REQUESTS (${s.collection.requests.len()})", tui.TextOptions {
+                    foreground: tui.Color.hex(COL_CRIMSON),
+                    bold: true,
+                })
+                for i in 0..s.collection.requests.len() {
+                    let req = s.collection.requests[i]
+                    let is_sel = i == s.selected_idx
+                    let bg = if is_sel { tui.Color.hex(0x2B0B15u32) } else { tui.Color.hex(COL_SURFACE) }
+                    let label = "${req.method.as_str()} ${req.name}"
+                    v.button("req_$i", label, .SelectRequest { idx: i }, tui.ButtonOptions {
+                        foreground: if is_sel { tui.Color.hex(COL_TEXT) } else { method_color(req.method) },
+                        background: bg,
+                        width: .Fill,
+                    })
+                }
+            }
+
+            // Right Main Panel
+            v.col(tui.Box {
+                width: .Fill,
+                height: .Fill,
+                gap: 1u8,
+            }) { mut v =>
+                // URL & Action Bar
+                v.row(tui.Box {
+                    width: .Fill,
+                    height: .Fixed(3u16),
+                    background: tui.Color.hex(COL_SURFACE),
+                    border: .Single,
+                    border_color: tui.Color.hex(COL_CRIMSON),
+                    gap: 1u8,
+                    align: .Center,
+                }) { mut v =>
+                    v.button("method_btn", s.active_req.method.as_str(), .CycleMethod, tui.ButtonOptions {
+                        foreground: method_color(s.active_req.method),
+                        background: tui.Color.hex(COL_WELL),
+                        bold: true,
+                    })
+                    v.text_untrusted(s.active_req.url, tui.TextOptions {
+                        foreground: tui.Color.hex(COL_TEXT),
+                        width: .Fill,
+                    })
+                    v.button("send_btn", "SEND", .SendRequest, tui.ButtonOptions {
+                        foreground: tui.Color.hex(COL_TEXT),
+                        background: tui.Color.hex(COL_CRIMSON),
+                        bold: true,
+                    })
+                    v.button("bench_btn", "BENCH 100x", .RunBench, tui.ButtonOptions {
+                        foreground: tui.Color.hex(COL_CRIMSON),
+                        background: tui.Color.hex(COL_WELL),
+                        bold: true,
+                    })
+                }
+
+                // Response Tabs
+                v.row(tui.Box {
+                    width: .Fill,
+                    height: .Fixed(1u16),
+                    gap: 1u8,
+                }) { mut v =>
+                    v.button("tab_body", "BODY", .SetTab { tab: .Body }, tui.ButtonOptions {
+                        foreground: if s.active_tab == .Body { tui.Color.hex(COL_TEXT) } else { tui.Color.hex(COL_MUTED) },
+                        background: if s.active_tab == .Body { tui.Color.hex(COL_CRIMSON) } else { tui.Color.hex(COL_WELL) },
+                    })
+                    v.button("tab_shape", "SHAPE", .SetTab { tab: .Shape }, tui.ButtonOptions {
+                        foreground: if s.active_tab == .Shape { tui.Color.hex(COL_TEXT) } else { tui.Color.hex(COL_MUTED) },
+                        background: if s.active_tab == .Shape { tui.Color.hex(COL_CRIMSON) } else { tui.Color.hex(COL_WELL) },
+                    })
+                    v.button("tab_headers", "HEADERS", .SetTab { tab: .Headers }, tui.ButtonOptions {
+                        foreground: if s.active_tab == .Headers { tui.Color.hex(COL_TEXT) } else { tui.Color.hex(COL_MUTED) },
+                        background: if s.active_tab == .Headers { tui.Color.hex(COL_CRIMSON) } else { tui.Color.hex(COL_WELL) },
+                    })
+                    v.button("tab_bench", "BENCH", .SetTab { tab: .Bench }, tui.ButtonOptions {
+                        foreground: if s.active_tab == .Bench { tui.Color.hex(COL_TEXT) } else { tui.Color.hex(COL_MUTED) },
+                        background: if s.active_tab == .Bench { tui.Color.hex(COL_CRIMSON) } else { tui.Color.hex(COL_WELL) },
+                    })
+                    v.button("tab_curl", "cURL", .SetTab { tab: .Curl }, tui.ButtonOptions {
+                        foreground: if s.active_tab == .Curl { tui.Color.hex(COL_TEXT) } else { tui.Color.hex(COL_MUTED) },
+                        background: if s.active_tab == .Curl { tui.Color.hex(COL_CRIMSON) } else { tui.Color.hex(COL_WELL) },
+                    })
+                }
+
+                // Response / Inspector Well
+                v.col(tui.Box {
+                    width: .Fill,
+                    height: .Fill,
+                    background: tui.Color.hex(COL_WELL),
+                    border: .Single,
+                    border_color: tui.Color.hex(COL_BORDER),
+                }) { mut v =>
+                    match s.active_tab {
+                        .Body => {
+                            if s.last_response is .Some(resp) {
+                                let raw = resp.body_text()
+                                let pretty = try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw }
+                                let lines = pretty.lines()
+                                let lim = if lines.len() > 80u64 { 80u64 } else { lines.len() }
+                                for i in 0..lim {
+                                    v.text_untrusted(lines[i], tui.TextOptions {
+                                        foreground: tui.Color.hex(COL_TEXT),
+                                    })
+                                }
+                            } else {
+                                v.text("No response yet. Click SEND or press Enter.", tui.TextOptions {
+                                    foreground: tui.Color.hex(COL_MUTED),
+                                })
+                            }
+                        }
+                        .Shape => {
+                            if s.last_shape.len() > 0u64 {
+                                for line in s.last_shape.lines() {
+                                    v.text_untrusted(line, tui.TextOptions {
+                                        foreground: tui.Color.hex(COL_TEXT),
+                                    })
+                                }
+                            } else {
+                                v.text("Send a JSON request to extract its zero-DOM schema shape.", tui.TextOptions {
+                                    foreground: tui.Color.hex(COL_MUTED),
+                                })
+                            }
+                        }
+                        .Headers => {
+                            if s.last_response is .Some(resp) {
+                                for h in resp.headers {
+                                    v.text_untrusted("${h.name}: ${h.value}", tui.TextOptions {
+                                        foreground: tui.Color.hex(COL_TEXT),
+                                    })
+                                }
+                            } else {
+                                v.text("No headers yet.", tui.TextOptions {
+                                    foreground: tui.Color.hex(COL_MUTED),
+                                })
+                            }
+                        }
+                        .Bench => {
+                            if s.last_bench is .Some(report) {
+                                let rendered = coagula.core.render_bench_report(report, false)
+                                for line in rendered.lines() {
+                                    v.text_untrusted(line, tui.TextOptions {
+                                        foreground: tui.Color.hex(COL_TEXT),
+                                    })
+                                }
+                            } else {
+                                v.text("Click BENCH 100x to run a concurrent Blood load test.", tui.TextOptions {
+                                    foreground: tui.Color.hex(COL_MUTED),
+                                })
+                            }
+                        }
+                        .Curl => {
+                            let cmd = coagula.core.to_curl(s.active_req)
+                            v.text_untrusted(cmd, tui.TextOptions {
+                                foreground: tui.Color.hex(COL_INFO),
+                                wrap: true,
+                            })
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Status Bar
+        v.row(tui.Box {
+            width: .Fill,
+            height: .Fixed(1u16),
+            background: tui.Color.hex(COL_SURFACE),
+            gap: 2u8,
+        }) { mut v =>
+            let st_col = if s.last_response is .Some(resp) {
+                status_color(resp.status)
+            } else {
+                tui.Color.hex(COL_CRIMSON)
+            }
+            v.text_untrusted(" ${s.status_line}", tui.TextOptions {
+                foreground: st_col,
+                bold: true,
+            })
+            if s.secrets_redacted > 0u64 {
+                v.text("[${s.secrets_redacted} SECRETS REDACTED]", tui.TextOptions {
+                    foreground: tui.Color.hex(COL_OK),
+                })
+            }
+        }
+    }
+}
+
+priv fn handle_tui_key(
+    mut s: WorkbenchState,
+    ev: terminal.Event,
+) -> tui.Action needs { http.Client, std.tasks.Tasks, std.sys.Env } {
+    if ev is .Key { code, .. } {
+        // q or Esc -> quit
+        if code == 113u32 || code == 27u32 {
+            return .Quit
+        }
+        // Enter (13) or r (114) -> send
+        if code == 13u32 || code == 114u32 {
+            let _ = apply_msg(mut s, .SendRequest)
+            return .Redraw
+        }
+        // b (98) -> bench
+        if code == 98u32 {
+            let _ = apply_msg(mut s, .RunBench)
+            return .Redraw
+        }
+        // e (101) -> next env
+        if code == 101u32 {
+            let _ = apply_msg(mut s, .NextEnv)
+            return .Redraw
+        }
+        // j (106) -> next request
+        if code == 106u32 && s.collection.requests.len() > 0u64 {
+            let next = (s.selected_idx + 1u64) % s.collection.requests.len()
+            let _ = apply_msg(mut s, .SelectRequest { idx: next })
+            return .Redraw
+        }
+        // k (107) -> prev request
+        if code == 107u32 && s.collection.requests.len() > 0u64 {
+            let prev = if s.selected_idx == 0u64 { s.collection.requests.len() - 1u64 } else { s.selected_idx - 1u64 }
+            let _ = apply_msg(mut s, .SelectRequest { idx: prev })
+            return .Redraw
+        }
+        // 1..5 -> switch response tab
+        if code == 49u32 { s.active_tab = .Body; return .Redraw }
+        if code == 50u32 { s.active_tab = .Shape; return .Redraw }
+        if code == 51u32 { s.active_tab = .Headers; return .Redraw }
+        if code == 52u32 { s.active_tab = .Bench; return .Redraw }
+        if code == 53u32 { s.active_tab = .Curl; return .Redraw }
+    }
+    .None
+}
+
+/// Launches the interactive Obsidian & Arterial Crimson Terminal UI workbench.
+pub fn launch_tui(
+    move col: coagula.core.Collection,
+) -> u8 needs { http.Client, std.tasks.Tasks, std.sys.Env, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+    let state = WorkbenchState.from_collection(move col)
+    let caps = terminal.caps_from_env()
+    let cfg = tui.RunConfig {
+        alt_screen: true,
+        mouse: true,
+        title: "COAGULA — Blood API TUI",
+    }
+    let rt = tui.Runtime.new<WorkbenchMsg>(120u16, 36u16, ui.tokens.Theme.Dark, caps, cfg)
+    rt.set_theme(blood_tui_theme())
+    let wch = terminal.WakeChannel.open()
+    let rx_ch = std.sync.Channel.new<WorkbenchMsg>(16u64)
+    let rc = tui.run(
+        mut rt,
+        mut state,
+        cfg,
+        wch,
+        rx_ch,
+        { mut s, mut v => draw_workbench(mut s, mut v) },
+        { mut s, move msg => if apply_msg(mut s, msg) { .Quit } else { .Redraw } },
+        { mut s, ev, _raw => handle_tui_key(mut s, ev) },
+    )
+    let _ = rx_ch.into_vec()
+    wch.close()
+    if rc == 0i32 { 0u8 } else { 1u8 }
+}

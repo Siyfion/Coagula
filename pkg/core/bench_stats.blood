@@ -1,0 +1,384 @@
+namespace coagula.core
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct BenchBucket {
+    pub upper_ns: u64,
+    pub count: u64,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct StatusCount {
+    pub status: u16,
+    pub count: u64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct BenchReport {
+    pub url: str,
+    pub method: str,
+    pub total_requests: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub http_2xx: u64 = 0u64,
+    pub http_3xx: u64 = 0u64,
+    pub http_4xx: u64 = 0u64,
+    pub http_5xx: u64 = 0u64,
+    pub rate_limited_429: u64 = 0u64,
+    pub transport_errors: u64 = 0u64,
+    pub concurrency: u64,
+    pub wall_ns: u64,
+    pub total_bytes: u64,
+    pub req_per_sec_x10: u64,
+    pub good_req_per_sec_x10: u64 = 0u64,
+    pub min_ns: u64,
+    pub mean_ns: u64,
+    pub p50_ns: u64,
+    pub p90_ns: u64,
+    pub p95_ns: u64,
+    pub p99_ns: u64,
+    pub max_ns: u64,
+    pub histogram_capped_at_ns: u64 = 0u64,
+    pub overflow_count: u64 = 0u64,
+    pub statuses: Vec<StatusCount>,
+    pub buckets: Vec<BenchBucket>,
+}
+
+priv fn percentile_sorted(sorted: [u64], pct: u64) -> u64 {
+    let n = sorted.len()
+    if n == 0u64 {
+        return 0u64
+    }
+    let idx = ((n - 1u64) * pct) / 100u64
+    sorted[idx]
+}
+
+/// Computes exact latency percentiles and an 8-bin percentile-capped latency distribution
+/// from raw nanosecond samples, separating completed HTTP throughput from transport errors
+/// and non-2xx/3xx status codes.
+pub fn summarize_bench(
+    url: str,
+    method: str,
+    concurrency: u64,
+    wall_ns: u64,
+    total_bytes: u64,
+    failed: u64,
+    move latencies_ns: Vec<u64>,
+    move statuses: Vec<StatusCount>,
+) -> BenchReport {
+    let sorted = latencies_ns
+    sorted.sort()
+    let succeeded = sorted.len()
+    let total_requests = succeeded + failed
+
+    let http_2xx: u64 = 0u64
+    let http_3xx: u64 = 0u64
+    let http_4xx: u64 = 0u64
+    let http_5xx: u64 = 0u64
+    let rate_limited_429: u64 = 0u64
+    for sc in statuses {
+        if sc.status >= 200u16 && sc.status < 300u16 {
+            http_2xx += sc.count
+        } else if sc.status >= 300u16 && sc.status < 400u16 {
+            http_3xx += sc.count
+        } else if sc.status >= 400u16 && sc.status < 500u16 {
+            http_4xx += sc.count
+            if sc.status == 429u16 {
+                rate_limited_429 += sc.count
+            }
+        } else if sc.status >= 500u16 {
+            http_5xx += sc.count
+        }
+    }
+
+    let sum: u64 = 0u64
+    for v in sorted {
+        sum += v
+    }
+    let min_ns = if succeeded > 0u64 { sorted[0] } else { 0u64 }
+    let max_ns = if succeeded > 0u64 { sorted[succeeded - 1u64] } else { 0u64 }
+    let mean_ns = if succeeded > 0u64 { sum / succeeded } else { 0u64 }
+    let p50_ns = percentile_sorted(sorted.view_of(), 50u64)
+    let p90_ns = percentile_sorted(sorted.view_of(), 90u64)
+    let p95_ns = percentile_sorted(sorted.view_of(), 95u64)
+    let p99_ns = percentile_sorted(sorted.view_of(), 99u64)
+
+    // Never count failed transport attempts in completed req/s throughput.
+    let req_per_sec_x10 = if wall_ns > 0u64 {
+        (succeeded * 10000000000u64) / wall_ns
+    } else {
+        0u64
+    }
+    let good_count = http_2xx + http_3xx
+    let good_req_per_sec_x10 = if wall_ns > 0u64 {
+        (good_count * 10000000000u64) / wall_ns
+    } else {
+        0u64
+    }
+
+    let buckets: Vec<BenchBucket> = []
+    let bins: u64 = 8u64
+    let histogram_capped_at_ns: u64 = 0u64
+    let overflow_count: u64 = 0u64
+    if succeeded > 0u64 {
+        let cap_ns = if max_ns > p99_ns * 2u64 && p99_ns > 0u64 {
+            histogram_capped_at_ns = p99_ns
+            p99_ns
+        } else {
+            max_ns
+        }
+        let span = if cap_ns > min_ns { cap_ns - min_ns } else { 1u64 }
+        for b in 0..bins {
+            let hi = min_ns + ((span * (b + 1u64)) / bins)
+            buckets.push(BenchBucket { upper_ns: hi, count: 0u64 })
+        }
+        for v in sorted {
+            if histogram_capped_at_ns > 0u64 && v > cap_ns {
+                overflow_count += 1u64
+            } else {
+                let rel = if v > min_ns { v - min_ns } else { 0u64 }
+                let idx = (rel * bins) / span
+                let slot = if idx >= bins { bins - 1u64 } else { idx }
+                buckets[slot].count += 1u64
+            }
+        }
+    }
+
+    BenchReport {
+        url: url.clone(),
+        method: method.clone(),
+        total_requests,
+        succeeded,
+        failed,
+        http_2xx,
+        http_3xx,
+        http_4xx,
+        http_5xx,
+        rate_limited_429,
+        transport_errors: failed,
+        concurrency,
+        wall_ns,
+        total_bytes,
+        req_per_sec_x10,
+        good_req_per_sec_x10,
+        min_ns,
+        mean_ns,
+        p50_ns,
+        p90_ns,
+        p95_ns,
+        p99_ns,
+        max_ns,
+        histogram_capped_at_ns,
+        overflow_count,
+        statuses,
+        buckets,
+    }
+}
+
+/// Renders a crisp Blood-crimson & obsidian terminal benchmark report inspired by `BLOOD DU`.
+pub fn render_bench_report(r: BenchReport, use_color: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024u64)
+    let red = if use_color { "\x1b[38;2;225;29;72m" } else { "" }
+    let amber = if use_color { "\x1b[38;2;245;158;11m" } else { "" }
+    let green = if use_color { "\x1b[38;2;34;197;94m" } else { "" }
+    let bright = if use_color { "\x1b[1;38;2;244;244;246m" } else { "" }
+    let dim = if use_color { "\x1b[38;2;142;142;158m" } else { "" }
+    let reset = if use_color { "\x1b[0m" } else { "" }
+
+    let rps_whole = r.req_per_sec_x10 / 10u64
+    let rps_frac = r.req_per_sec_x10 % 10u64
+
+    out.push_str(red)
+    out.push_str("COAGULA BENCH")
+    out.push_str(reset)
+    out.push_str("  ")
+    out.push_str(bright)
+    out.push_str(r.method)
+    out.push_byte(32u8)
+    out.push_str(r.url)
+    out.push_str(reset)
+    out.push_byte(10u8)
+
+    out.push_str(dim)
+    out.push_str("------------------------------------------------------------------------\n")
+    out.push_str(reset)
+
+    out.push_str("  throughput   ")
+    out.push_str(red)
+    out.push_u64(rps_whole)
+    out.push_byte(46u8)
+    out.push_u64(rps_frac)
+    out.push_str(" req/s")
+    out.push_str(reset)
+    if r.good_req_per_sec_x10 != r.req_per_sec_x10 {
+        out.push_str(dim)
+        out.push_str(" (2xx/3xx ")
+        out.push_u64(r.good_req_per_sec_x10 / 10u64)
+        out.push_byte(46u8)
+        out.push_u64(r.good_req_per_sec_x10 % 10u64)
+        out.push_str(")")
+        out.push_str(reset)
+    }
+    out.push_str("   ")
+    out.push_str(dim)
+    out.push_str("wall ")
+    out.push_str(reset)
+    out.push_str(format_duration_ns(r.wall_ns))
+    out.push_str("   ")
+    out.push_str(dim)
+    out.push_str("conc ")
+    out.push_str(reset)
+    out.push_u64(r.concurrency)
+    out.push_str("   ")
+    out.push_str(dim)
+    out.push_str("data ")
+    out.push_str(reset)
+    out.push_str(format_bytes(r.total_bytes))
+    out.push_byte(10u8)
+
+    out.push_str("  requests     ")
+    out.push_str(if r.succeeded > 0u64 { green } else { bright })
+    out.push_u64(r.succeeded)
+    out.push_str(" ok")
+    out.push_str(reset)
+    out.push_str(" / ")
+    out.push_str(if r.failed > 0u64 { red } else { dim })
+    out.push_u64(r.failed)
+    out.push_str(" err")
+    out.push_str(reset)
+    out.push_str("   ")
+    out.push_str(dim)
+    out.push_str("statuses ")
+    out.push_str(reset)
+    for sc in r.statuses {
+        let sc_col = if sc.status >= 500u16 {
+            red
+        } else if sc.status >= 400u16 {
+            amber
+        } else {
+            bright
+        }
+        out.push_str(sc_col)
+        out.push_str("[")
+        out.push_u64(sc.status.to_u64())
+        out.push_str(": ")
+        out.push_u64(sc.count)
+        out.push_str("] ")
+        out.push_str(reset)
+    }
+    if r.rate_limited_429 > 0u64 {
+        out.push_str(amber)
+        out.push_str("(429 rate-limited: ")
+        out.push_u64(r.rate_limited_429)
+        out.push_str(")")
+        out.push_str(reset)
+    }
+    out.push_byte(10u8)
+
+    out.push_str("  latency      ")
+    out.push_str(dim)
+    out.push_str("min ")
+    out.push_str(reset)
+    out.push_str(format_duration_ns(r.min_ns))
+    out.push_str("  ")
+    out.push_str(dim)
+    out.push_str("mean ")
+    out.push_str(reset)
+    out.push_str(format_duration_ns(r.mean_ns))
+    out.push_str("  ")
+    out.push_str(dim)
+    out.push_str("p50 ")
+    out.push_str(reset)
+    out.push_str(format_duration_ns(r.p50_ns))
+    out.push_str("  ")
+    out.push_str(dim)
+    out.push_str("p90 ")
+    out.push_str(reset)
+    out.push_str(format_duration_ns(r.p90_ns))
+    out.push_str("  ")
+    out.push_str(dim)
+    out.push_str("p95 ")
+    out.push_str(reset)
+    out.push_str(format_duration_ns(r.p95_ns))
+    out.push_str("  ")
+    out.push_str(red)
+    out.push_str("p99 ")
+    out.push_str(format_duration_ns(r.p99_ns))
+    out.push_str(reset)
+    out.push_str("  ")
+    out.push_str(dim)
+    out.push_str("max ")
+    out.push_str(reset)
+    out.push_str(format_duration_ns(r.max_ns))
+    out.push_byte(10u8)
+
+    if r.buckets.len() > 0u64 {
+        let max_count: u64 = 1u64
+        for b in r.buckets {
+            if b.count > max_count {
+                max_count = b.count
+            }
+        }
+        if r.overflow_count > max_count {
+            max_count = r.overflow_count
+        }
+        out.push_str(dim)
+        if r.histogram_capped_at_ns > 0u64 {
+            out.push_str("\n  latency histogram (p99-capped)\n")
+        } else {
+            out.push_str("\n  latency histogram\n")
+        }
+        out.push_str(reset)
+        for b in r.buckets {
+            let label = format_duration_ns(b.upper_ns)
+            out.push_str("  <= ")
+            out.push_str(label)
+            if label.len() < 10u64 {
+                for _ in 0..(10u64 - label.len()) {
+                    out.push_byte(32u8)
+                }
+            }
+            out.push_str(" |")
+            let bar_w = (b.count * 32u64) / max_count
+            out.push_str(red)
+            for _ in 0..bar_w {
+                out.push_byte(35u8)
+            }
+            out.push_str(dim)
+            for _ in bar_w..32u64 {
+                out.push_byte(46u8)
+            }
+            out.push_str(reset)
+            out.push_str("| ")
+            out.push_u64(b.count)
+            out.push_byte(10u8)
+        }
+        if r.overflow_count > 0u64 {
+            let label = format_duration_ns(r.histogram_capped_at_ns)
+            out.push_str(amber)
+            out.push_str("  >  ")
+            out.push_str(label)
+            if label.len() < 10u64 {
+                for _ in 0..(10u64 - label.len()) {
+                    out.push_byte(32u8)
+                }
+            }
+            out.push_str(reset)
+            out.push_str(" |")
+            let bar_w = (r.overflow_count * 32u64) / max_count
+            out.push_str(amber)
+            for _ in 0..bar_w {
+                out.push_byte(35u8)
+            }
+            out.push_str(dim)
+            for _ in bar_w..32u64 {
+                out.push_byte(46u8)
+            }
+            out.push_str(reset)
+            out.push_str("| ")
+            out.push_u64(r.overflow_count)
+            out.push_str(" (tail)\n")
+        }
+    }
+
+    out.to_str() ?? ""
+}

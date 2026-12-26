@@ -1,0 +1,102 @@
+namespace coagula.engine
+
+priv fn stub_config() -> http.ClientStubConfig {
+    let cfg = http.ClientStubConfig.empty()
+    let r1 = http.StubRoute.text(.Get, .Exact { path: "/v1/status" }, 200u16, "{\"version\":1,\"status\":\"ok\",\"users\":42}")
+    let r2 = http.StubRoute.text(.Get, .Exact { path: "/v2/status" }, 200u16, "{\"version\":2,\"status\":\"ok\",\"users\":99}")
+    let r3 = http.StubRoute.text(.Get, .Exact { path: "/echo-auth" }, 200u16, "{\"ok\":true,\"reflected\":\"tok_secret_xyz_long_12345\"}")
+    let cfg = cfg.with_route(move r1)
+    let cfg = cfg.with_route(move r2)
+    cfg.with_route(move r3)
+}
+
+test "execute_with_env runs over http.Client.Stub and scrubs request and response secrets" {
+    provide { http.Client.Stub(stub_config()) } {
+        let env = coagula.core.Environment.new("dev")
+        env.set("HOST", "http://local", false)
+        env.set("TOKEN", "tok_secret_xyz_long_12345", true)
+
+        let req = coagula.core.RequestSpec.new(.Get, "{{HOST}}/echo-auth")
+        req.add_header("Authorization", "Bearer {{TOKEN}}")
+
+        let out = execute_with_env(req, env)?
+        assert out.response.status == 200u16
+        assert out.response.body_text().contains("\"ok\":true")
+        assert !out.response.body_text().contains("tok_secret_xyz")
+        assert out.response.body_text().contains("[REDACTED]")
+        assert out.scrubbed_request.header_value("authorization") == .Some("[REDACTED]")
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "execute_with_env_and_policy blocks SSRF before making any HTTP call" {
+    provide { http.Client.Stub(stub_config()) } {
+        let env = coagula.core.Environment.new("dev")
+        let req = coagula.core.RequestSpec.new(.Get, "http://169.254.169.254/latest/meta-data/")
+        let pol = coagula.core.EgressPolicy.mcp_default()
+        let blocked = try {
+            let _ = execute_with_env_and_policy(req, env, pol)?
+            false
+        } catch {
+            Error.PolicyDenied { .. } => true
+            Error.InvalidHeader { .. } | Error.HttpFailed { .. } => false
+        }
+        assert blocked
+        assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}
+
+test "diff_parallel compares two endpoints concurrently" {
+    provide { std.tasks.PoolTasks, http.Client.Stub(stub_config()) } {
+        let left = coagula.core.RequestSpec.new(.Get, "http://local/v1/status")
+        let right = coagula.core.RequestSpec.new(.Get, "http://local/v2/status")
+        let d = diff_parallel("v1", left, "v2", right)?
+        assert !d.status_changed
+        assert d.body_changed
+        assert d.unified_diff.contains("99")
+        assert d.unified_diff.contains("42")
+    }
+}
+
+test "run_bench executes persistent-worker concurrent load across OS workers" {
+    provide { std.tasks.PoolTasks, http.Client.Stub(stub_config()) } {
+        let req = coagula.core.RequestSpec.new(.Get, "http://local/v1/status")
+        let report = run_bench(req, 128u64, 8u64)
+        assert report.total_requests == 128u64
+        assert report.succeeded == 128u64
+        assert report.failed == 0u64
+        assert report.http_2xx == 128u64
+        assert report.statuses.len() == 1u64
+        assert report.statuses[0].status == 200u16
+        assert report.statuses[0].count == 128u64
+        assert report.p99_ns >= report.p50_ns
+        assert http.ClientStubCtrl.request_count() == 128u64
+    }
+}
+
+test "history persists with actor tag and scrubs both explicit and implicit auth secrets" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        init_history_schema()?
+        let req = coagula.core.RequestSpec.new(.Get, "https://api.example.com/v1?key=super_secret_42")
+        req.add_header("Authorization", "Bearer raw_cli_token_secret_999")
+        let resp = coagula.core.ResponseData {
+            status: 200u16,
+            body: std.bytes.of_str("{\"token\":\"super_secret_42\",\"raw\":\"raw_cli_token_secret_999\",\"ok\":true}"),
+            size_bytes: 72u64,
+        }
+        let secrets: Vec<str> = ["super_secret_42"]
+        record_history_with_actor("mcp", req, resp, secrets.view_of())?
+
+        let rows = list_history(10i64)?
+        assert rows.len() == 1u64
+        assert rows[0].actor == "mcp"
+        assert rows[0].status == 200i64
+        assert !rows[0].url.contains("super_secret_42")
+        assert rows[0].url.contains("[REDACTED]")
+        assert !rows[0].body_preview.contains("super_secret_42")
+        assert !rows[0].body_preview.contains("raw_cli_token_secret_999")
+
+        let hits = search_history("mcp", 10i64)?
+        assert hits.len() == 1u64
+    }
+}

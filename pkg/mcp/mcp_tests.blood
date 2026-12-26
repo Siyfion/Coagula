@@ -1,0 +1,219 @@
+namespace coagula.mcp
+
+priv fn test_stub() -> http.ClientStubConfig {
+    let cfg = http.ClientStubConfig.empty()
+    let r1 = http.StubRoute.text(.Get, .Exact { path: "/api/items" }, 200u16, "{\"total\":2,\"items\":[{\"id\":1,\"title\":\"alpha\"},{\"id\":2,\"title\":\"beta\"}]}")
+    let r2 = http.StubRoute.text(.Get, .Exact { path: "/api/items-v2" }, 200u16, "{\"total\":3,\"items\":[{\"id\":1,\"title\":\"alpha\"},{\"id\":2,\"title\":\"gamma\"}]}")
+    let r3 = http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200u16, "{\"data\":null,\"errors\":[{\"message\":\"Field foo does not exist\"}]}")
+    let r4 = http.StubRoute.text(.Post, .Exact { path: "/auth/login" }, 200u16, "{\"access_token\":\"tok_wf_secret_987654321\",\"user_id\":42}")
+    let r5 = http.StubRoute.text(.Get, .Exact { path: "/users/42" }, 200u16, "{\"id\":42,\"name\":\"Ada\",\"role\":\"admin\"}")
+    let r6 = http.StubRoute.text(.Post, .Exact { path: "/coupons/redeem" }, 200u16, "{\"redeemed\":true,\"discount\":50}")
+    let cfg = cfg.with_route(move r1)
+    let cfg = cfg.with_route(move r2)
+    let cfg = cfg.with_route(move r3)
+    let cfg = cfg.with_route(move r4)
+    let cfg = cfg.with_route(move r5)
+    cfg.with_route(move r6)
+}
+
+priv fn init_test_session() -> mcp.Session fails { mcp.Error } {
+    let catalog = build_catalog()?
+    let cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
+    let session = mcp.Session.new(move cfg, move catalog)?
+    let init_msg = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1.0\"}}}"
+    let init_bytes: [u8] = init_msg
+    let _ = session.feed(init_bytes)
+    let _ = session.take_outbound()
+    let notif = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+    let notif_bytes: [u8] = notif
+    let _ = session.feed(notif_bytes)
+    session
+}
+
+test "mcp session executes coagula_request and offline coagula_inspect without extra HTTP calls" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
+        let catalog = build_catalog()?
+        assert catalog.tools().len() == 13u64
+
+        let session = init_test_session()?
+        let rt = Runtime.new(coagula.core.EgressPolicy.mcp_default(), "")
+
+        let call_msg = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_request\",\"arguments\":{\"url\":\"https://api.example.com/api/items\",\"mode\":\"shape\"}}}"
+        let call_bytes: [u8] = call_msg
+        if session.feed(call_bytes) is .Some(.CallTool { call }) {
+            let res = dispatch_tool_with_runtime(call, mut rt)
+            assert !res.is_error()
+            match res.content[0] {
+                .Text { text } => {
+                    assert text.contains("\"response_id\":\"resp_1\"")
+                    assert text.contains("\\\"total\\\": int (2)")
+                }
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        // Now inspect the cached response offline (batch extract + search) -> still only 1 HTTP call!
+        let insp_msg = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_inspect\",\"arguments\":{\"response_id\":\"resp_1\",\"op\":\"extract\",\"paths\":[\"items[*].title\",\"items[-1].id\"]}}}"
+        let ib: [u8] = insp_msg
+        if session.feed(ib) is .Some(.CallTool { call }) {
+            let res = dispatch_tool_with_runtime(call, mut rt)
+            assert !res.is_error()
+            match res.content[0] {
+                .Text { text } => {
+                    assert text.contains("alpha")
+                    assert text.contains("beta")
+                }
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "mcp enforces SSRF blocking, strict methods, extract hints, and graphql errors" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
+        let session = init_test_session()?
+
+        // 1. SSRF / private IP blocked by default
+        let ssrf_msg = "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_request\",\"arguments\":{\"url\":\"http://127.0.0.1:8080/admin\"}}}"
+        let sb: [u8] = ssrf_msg
+        if session.feed(sb) is .Some(.CallTool { call }) {
+            let res = dispatch_tool(call)
+            assert res.is_error()
+        } else {
+            assert false
+        }
+
+        // 2. Invalid HTTP method rejected loudly
+        let bad_method_msg = "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_request\",\"arguments\":{\"method\":\"BOGUS\",\"url\":\"https://api.example.com/api/items\"}}}"
+        let bm: [u8] = bad_method_msg
+        if session.feed(bm) is .Some(.CallTool { call }) {
+            let res = dispatch_tool(call)
+            assert res.is_error()
+        } else {
+            assert false
+        }
+
+        // 3. Extract failure returns isError=true with sibling available keys
+        let bad_ext_msg = "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_request\",\"arguments\":{\"url\":\"https://api.example.com/api/items\",\"mode\":\"extract\",\"extract_path\":\"typo\"}}}"
+        let be: [u8] = bad_ext_msg
+        if session.feed(be) is .Some(.CallTool { call }) {
+            let res = dispatch_tool(call)
+            assert res.is_error()
+            match res.content[0] {
+                .Text { text } => assert text.contains("items")
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+
+        // 4. GraphQL 200 OK with errors array surfaces graphql_errors_present=true
+        let gql_msg = "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_graphql\",\"arguments\":{\"url\":\"https://api.example.com/graphql\",\"query\":\"{ foo }\"}}}"
+        let gb: [u8] = gql_msg
+        if session.feed(gb) is .Some(.CallTool { call }) {
+            let res = dispatch_tool(call)
+            assert !res.is_error()
+            match res.content[0] {
+                .Text { text } => {
+                    assert text.contains("\"graphql_errors_present\":true")
+                    assert text.contains("Field foo does not exist")
+                }
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+    }
+}
+
+test "mcp coagula_workflow_run chains secret tokens and coagula_race detects multi-2xx burst" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
+        let session = init_test_session()?
+        let rt = Runtime.new(coagula.core.EgressPolicy.mcp_default(), "")
+
+        // Multi-step workflow: login -> extract secret token + user_id -> fetch /users/{{UID}} -> assert name=Ada
+        let wf_msg = "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_workflow_run\",\"arguments\":{\"name\":\"auth_chain\",\"steps\":[{\"name\":\"login\",\"method\":\"POST\",\"url\":\"https://api.example.com/auth/login\",\"assert_status\":200,\"extract\":[{\"var_name\":\"TOK\",\"json_path\":\"access_token\",\"secret\":true},{\"var_name\":\"UID\",\"json_path\":\"user_id\",\"secret\":false}]},{\"name\":\"get_user\",\"method\":\"GET\",\"url\":\"https://api.example.com/users/{{UID}}\",\"headers\":[{\"name\":\"Authorization\",\"value\":\"Bearer {{TOK}}\"}],\"assert_status\":200,\"assert_path\":\"name\",\"assert_contains\":\"Ada\"}]}}}"
+        let wb: [u8] = wf_msg
+        if session.feed(wb) is .Some(.CallTool { call }) {
+            let res = dispatch_tool_with_runtime(call, mut rt)
+            assert !res.is_error()
+            match res.content[0] {
+                .Text { text } => {
+                    assert text.contains("\"passed\":true")
+                    assert text.contains("\"completed_steps\":2")
+                    // Secret token must NEVER appear in the workflow report
+                    assert !text.contains("tok_wf_secret_987654321")
+                }
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+
+        // Barrier-synchronized race burst on POST /coupons/redeem
+        let race_msg = "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_race\",\"arguments\":{\"url\":\"https://api.example.com/coupons/redeem\",\"method\":\"POST\",\"burst_size\":8}}}"
+        let rb: [u8] = race_msg
+        if session.feed(rb) is .Some(.CallTool { call }) {
+            let res = dispatch_tool_with_runtime(call, mut rt)
+            assert !res.is_error()
+            match res.content[0] {
+                .Text { text } => {
+                    assert text.contains("\"burst_size\":8")
+                    assert text.contains("\"success_2xx_count\":8")
+                    assert text.contains("\"suspicious_multi_success\":true")
+                }
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+    }
+}
+
+test "mcp coagula_diff and coagula_bench run over stub with policy enforcement" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
+        let session = init_test_session()?
+
+        let diff_msg = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_diff\",\"arguments\":{\"left_url\":\"https://api.example.com/api/items\",\"right_url\":\"https://api.example.com/api/items-v2\"}}}"
+        let db: [u8] = diff_msg
+        if session.feed(db) is .Some(.CallTool { call }) {
+            let res = dispatch_tool(call)
+            assert !res.is_error()
+            match res.content[0] {
+                .Text { text } => assert text.contains("gamma")
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+
+        let bench_msg = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_bench\",\"arguments\":{\"url\":\"https://api.example.com/api/items\",\"requests\":32,\"concurrency\":4}}}"
+        let bb: [u8] = bench_msg
+        if session.feed(bb) is .Some(.CallTool { call }) {
+            let res = dispatch_tool(call)
+            assert !res.is_error()
+            match res.content[0] {
+                .Text { text } => assert text.contains("\"succeeded\":32")
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+
+        // Exceeding default bench cap (1000) is rejected by policy
+        let big_bench = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_bench\",\"arguments\":{\"url\":\"https://api.example.com/api/items\",\"requests\":50000,\"concurrency\":4}}}"
+        let big_b: [u8] = big_bench
+        if session.feed(big_b) is .Some(.CallTool { call }) {
+            let res = dispatch_tool(call)
+            assert res.is_error()
+        } else {
+            assert false
+        }
+    }
+}

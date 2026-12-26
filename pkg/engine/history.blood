@@ -1,0 +1,107 @@
+namespace coagula.engine
+
+@derive(sql.Row, Eq, Show, std.Json)
+pub struct HistoryEntry {
+    pub id: i64,
+    pub actor: str,
+    pub method: str,
+    pub url: str,
+    pub status: i64,
+    pub duration_ns: i64,
+    pub size_bytes: i64,
+    pub body_preview: str,
+    pub created_ns: i64,
+}
+
+@derive(sql.Row)
+priv struct ActorProbe {
+    pub actor: str,
+}
+
+/// Initializes the shared WAL-mode SQLite history store used by CLI, MCP, TUI, and Desktop UI.
+/// Automatically migrates legacy tables missing the `actor` column.
+pub fn init_history_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(
+        "CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL DEFAULT 'cli', method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER NOT NULL, duration_ns INTEGER NOT NULL, size_bytes INTEGER NOT NULL, body_preview TEXT NOT NULL, created_ns INTEGER NOT NULL)"
+    )?
+    // Seamless migration for pre-existing local history databases without `actor`.
+    let probe: Result<u64, sql.Error> = try {
+        let rows = sql.query_as<ActorProbe>("SELECT actor FROM history LIMIT 1", [])?
+        Result.Ok(rows.len())
+    } catch {
+        e => Result.Err(e)
+    }
+    if probe is .Err(_) {
+        sql.exec_script("ALTER TABLE history ADD COLUMN actor TEXT NOT NULL DEFAULT 'cli'")?
+    }
+}
+
+priv fn preview_body_bytes(b: [u8], is_binary: bool, max_bytes: u64) -> str {
+    if is_binary || b.len() == 0u64 {
+        return ""
+    }
+    let cut = if b.len() <= max_bytes { b.len() } else { max_bytes }
+    while cut > 0u64 && cut < b.len() && (b[cut] & 192u8) == 128u8 {
+        cut -= 1u64
+    }
+    std.text.from_utf8_slice(b[0..cut]) ?? ""
+}
+
+/// Persists a scrubbed request/response record into local SQLite (`bsqlite`) with an explicit
+/// actor tag (`"cli"`, `"mcp"`, `"ui"`, or `"tui"`). Structurally redacts both explicit env
+/// secrets and implicit Authorization/API-key request secrets before touching disk.
+pub fn record_history_with_actor(
+    actor: str,
+    req: coagula.core.RequestSpec,
+    resp: coagula.core.ResponseData,
+    secrets: [str],
+) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let all_secrets: Vec<str> = Vec.with_capacity<str>(secrets.len() + 2u64)
+    for s in secrets {
+        all_secrets.push(s.clone())
+    }
+    for s in coagula.core.extract_request_secrets(req) {
+        all_secrets.push(s.clone())
+    }
+    let safe_req = coagula.core.scrub_request(req, all_secrets.view_of())
+    let raw_preview = preview_body_bytes(resp.body.view_of(), resp.is_binary, 512u64)
+    let safe_preview = coagula.core.redact_secrets(raw_preview, all_secrets.view_of())
+    let now_ns = std.sys.Clock.now().to_i64()
+    let _ = sql.exec(
+        "INSERT INTO history (actor, method, url, status, duration_ns, size_bytes, body_preview, created_ns) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            sql.text(actor),
+            sql.text(safe_req.method.as_str()),
+            sql.text(safe_req.url),
+            sql.int(resp.status.to_i64()),
+            sql.int(resp.timing.total_ns.to_i64()),
+            sql.int(resp.size_bytes.to_i64()),
+            sql.text(safe_preview),
+            sql.int(now_ns),
+        ],
+    )?
+}
+
+/// Persists a scrubbed request/response record into local SQLite under the default `"cli"` actor.
+pub fn record_history(
+    req: coagula.core.RequestSpec,
+    resp: coagula.core.ResponseData,
+    secrets: [str],
+) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    record_history_with_actor("cli", req, resp, secrets)?
+}
+
+pub fn list_history(limit: i64) -> Vec<HistoryEntry> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<HistoryEntry>(
+        "SELECT id, actor, method, url, status, duration_ns, size_bytes, body_preview, created_ns FROM history ORDER BY id DESC LIMIT ?",
+        [sql.int(limit)],
+    )?
+}
+
+pub fn search_history(pattern: str, limit: i64) -> Vec<HistoryEntry> needs { sql.Db } fails { sql.Error } {
+    let like_pat = "%$pattern%"
+    sql.query_as<HistoryEntry>(
+        "SELECT id, actor, method, url, status, duration_ns, size_bytes, body_preview, created_ns FROM history WHERE url LIKE ? OR method LIKE ? OR body_preview LIKE ? OR actor LIKE ? ORDER BY id DESC LIMIT ?",
+        [sql.text(like_pat), sql.text(like_pat), sql.text(like_pat), sql.text(like_pat), sql.int(limit)],
+    )?
+}

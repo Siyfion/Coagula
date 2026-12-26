@@ -1,0 +1,190 @@
+namespace coagula.engine
+
+priv fn unquote_json_scalar(raw: str) -> str {
+    let b: [u8] = raw
+    if b.len() >= 2u64 && b[0] == 34u8 && b[b.len() - 1u64] == 34u8 {
+        return try { std.json.decode<str>(raw)? } catch {
+            std.json.Bad { .. } => std.text.from_utf8_slice(b[1..b.len() - 1u64]) ?? raw.clone()
+        }
+    }
+    raw.clone()
+}
+
+/// Executes a multi-step API workflow natively inside the Coagula engine.
+/// Carries extracted JSON values (including secret tokens marked `secret: true`)
+/// between steps without ever exposing secret values to agent transcripts.
+pub fn run_workflow(
+    workflow: coagula.core.WorkflowSpec,
+    collection: Option<coagula.core.Collection>,
+    base_env: coagula.core.Environment,
+    policy: coagula.core.EgressPolicy,
+) -> coagula.core.WorkflowReport needs { http.Client } {
+    let t_start = std.perf.now_ns()
+    let env = base_env.clone()
+    let results: Vec<coagula.core.WorkflowStepResult> = []
+    let all_passed = true
+
+    for step in workflow.steps {
+        let req_spec_opt: Option<coagula.core.RequestSpec> = if step.request.len() > 0u64 {
+            if collection is .Some(col) {
+                col.find_request(step.request)
+            } else {
+                .None
+            }
+        } else {
+            if coagula.core.HttpMethod.from_str(step.method) is .Some(m) {
+                .Some(coagula.core.RequestSpec {
+                    name: step.name.clone(),
+                    method: m,
+                    url: step.url.clone(),
+                    headers: step.headers.clone(),
+                    body: step.body.clone(),
+                })
+            } else {
+                .None
+            }
+        }
+
+        if req_spec_opt is .None {
+            all_passed = false
+            results.push(coagula.core.WorkflowStepResult {
+                name: step.name.clone(),
+                method: step.method.clone(),
+                url: step.url.clone(),
+                status: 0u16,
+                attempts: 0u64,
+                duration_ns: 0u64,
+                passed: false,
+                error: "could not resolve step request '${step.request}' (or invalid method '${step.method}')",
+            })
+            break
+        }
+
+        let spec = req_spec_opt ?? coagula.core.RequestSpec.new(.Get, "")
+        let max_attempts = step.max_retries + 1u64
+        let attempts: u64 = 0u64
+        let step_ok = false
+        let last_err = ""
+        let last_status: u16 = 0u16
+        let last_dur: u64 = 0u64
+        let last_url = spec.url.clone()
+        let last_shape = ""
+        let extracted_names: Vec<str> = []
+
+        while attempts < max_attempts {
+            attempts += 1u64
+            let outcome_res: Result<ExecutionOutcome, str> = try {
+                Result.Ok(execute_with_env_and_policy(spec, env, policy)?)
+            } catch {
+                e => Result.Err("$e")
+            }
+            match outcome_res {
+                .Err(msg) => {
+                    last_err = msg
+                }
+                .Ok(outcome) => {
+                    last_status = outcome.response.status
+                    last_dur = outcome.response.timing.total_ns
+                    last_url = outcome.scrubbed_request.url.clone()
+                    let body_bytes = outcome.response.body.view_of()
+                    let shape_opt: Option<str> = try {
+                        .Some(coagula.core.extract_json_shape(body_bytes, coagula.core.ShapeOptions { max_depth: 3u64, max_output_bytes: 1024u64 })?)
+                    } catch {
+                        std.json.Bad { .. } => .None
+                    }
+                    last_shape = shape_opt ?? ""
+
+                    let check_ok = true
+                    if step.assert_status > 0u16 && outcome.response.status != step.assert_status {
+                        check_ok = false
+                        last_err = "expected status ${step.assert_status}, got ${outcome.response.status}"
+                    }
+                    if check_ok && step.assert_path.len() > 0u64 {
+                        let val_res: Result<str, str> = try {
+                            Result.Ok(coagula.core.extract_json_path(body_bytes, step.assert_path)?)
+                        } catch {
+                            e => Result.Err("$e")
+                        }
+                        match val_res {
+                            .Err(emsg) => {
+                                check_ok = false
+                                last_err = "assert_path '${step.assert_path}' failed: $emsg"
+                            }
+                            .Ok(val) => {
+                                if step.assert_contains.len() > 0u64 && !val.contains(step.assert_contains) {
+                                    check_ok = false
+                                    last_err = "assert_path '${step.assert_path}' value '$val' does not contain '${step.assert_contains}'"
+                                }
+                            }
+                        }
+                    }
+
+                    if check_ok {
+                        // Extract variables into env for subsequent steps
+                        let ext_ok = true
+                        for ext in step.extract {
+                            let val_res: Result<str, str> = try {
+                                Result.Ok(coagula.core.extract_json_path(body_bytes, ext.json_path)?)
+                            } catch {
+                                e => Result.Err("$e")
+                            }
+                            match val_res {
+                                .Ok(raw_val) => {
+                                    let clean = unquote_json_scalar(raw_val)
+                                    env.set(ext.var_name, clean, ext.secret)
+                                    extracted_names.push(if ext.secret { "${ext.var_name} (secret)" } else { ext.var_name.clone() })
+                                }
+                                .Err(emsg) => {
+                                    ext_ok = false
+                                    last_err = "extract '${ext.var_name}' at '${ext.json_path}' failed: $emsg"
+                                    break
+                                }
+                            }
+                        }
+                        if ext_ok {
+                            // Scrub all env secrets (including any just-extracted secret tokens) from step output_shape
+                            let step_secrets: Vec<str> = []
+                            for ev in env.vars {
+                                if ev.secret && ev.value.len() > 0u64 {
+                                    step_secrets.push(ev.value.clone())
+                                }
+                            }
+                            last_shape = coagula.core.redact_secrets(last_shape, step_secrets.view_of())
+                            step_ok = true
+                            last_err = ""
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        results.push(coagula.core.WorkflowStepResult {
+            name: step.name.clone(),
+            method: spec.method.as_str(),
+            url: last_url,
+            status: last_status,
+            attempts,
+            duration_ns: last_dur,
+            passed: step_ok,
+            error: last_err,
+            extracted_vars: extracted_names,
+            output_shape: last_shape,
+        })
+
+        if !step_ok {
+            all_passed = false
+            break
+        }
+    }
+
+    let t_end = std.perf.now_ns()
+    coagula.core.WorkflowReport {
+        workflow: workflow.name.clone(),
+        passed: all_passed,
+        total_steps: workflow.steps.len(),
+        completed_steps: results.len(),
+        wall_ns: if t_end >= t_start { t_end - t_start } else { 0u64 },
+        steps: results,
+    }
+}

@@ -1,0 +1,46 @@
+name = "coagula-demo"
+base_url = "https://httpbin.org"
+
+[env.httpbin]
+BASE_URL = "https://httpbin.org"
+API_TOKEN = "secret:coag_demo_bearer_token_999"
+
+[env.local]
+BASE_URL = "http://127.0.0.1:8787"
+API_TOKEN = "secret:coag_local_dev_token_999"
+
+[[request]]
+name = "sample_json"
+method = "GET"
+url = "{{BASE_URL}}/json"
+description = "Fetch sample structured JSON payload (great for Body + Shape tabs)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "inspect_headers"
+method = "GET"
+url = "{{BASE_URL}}/headers"
+description = "Echo request headers with Bearer auth (auto-redacted in logs & history)"
+[request.headers]
+Authorization = "Bearer {{API_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "create_order"
+method = "POST"
+url = "{{BASE_URL}}/post"
+description = "POST JSON payload with Bearer auth"
+body = "{\"sku\":\"blood-crimson-01\",\"qty\":2,\"engine\":\"blood\"}"
+[request.headers]
+Authorization = "Bearer {{API_TOKEN}}"
+Content-Type = "application/json"
+Accept = "application/json"
+
+[[request]]
+name = "random_uuid"
+method = "GET"
+url = "{{BASE_URL}}/uuid"
+description = "Generate a fresh UUID (great for Parallel Diff & Bench)"
+[request.headers]
+Accept = "application/json"

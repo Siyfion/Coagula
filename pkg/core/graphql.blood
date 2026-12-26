@@ -1,0 +1,151 @@
+namespace coagula.core
+
+@derive(Eq, Show)
+pub enum GraphQlError {
+    InvalidVariables { message: str },
+}
+
+@derive(std.Json)
+priv struct GraphQlEnvelope {
+    pub query: str,
+}
+
+/// Builds a properly JSON-escaped GraphQL HTTP POST body (`{"query":"...","variables":...,"operationName":...}`).
+/// Validates `variables_json` before constructing the payload.
+pub fn build_graphql_body(query: str, variables_json: str = "", operation_name: str = "") -> str fails { GraphQlError } {
+    let vars = variables_json.trim()
+    let op = operation_name.trim()
+    if vars.len() == 0u64 && op.len() == 0u64 {
+        return std.json.encode(GraphQlEnvelope { query: query.clone() })
+    }
+
+    if vars.len() > 0u64 {
+        let _ = try { std.json.format_pretty(vars)? } catch {
+            e => fail .InvalidVariables { message: e.format() }
+        }
+        let vb: [u8] = vars
+        let cur = std.json.Cursor.new(vb)
+        let kind = try { cur.kind()? } catch {
+            e => fail .InvalidVariables { message: e.format() }
+        }
+        if !(kind is .Object) {
+            fail .InvalidVariables { message: "variables must be a JSON object" }
+        }
+    }
+
+    let encoded_query = std.json.encode(query)
+    let out = std.bytes.Bytes.with_capacity(encoded_query.len() + vars.len() + op.len() + 48u64)
+    out.push_str("{\"query\":")
+    out.push_str(encoded_query)
+    if vars.len() > 0u64 {
+        out.push_str(",\"variables\":")
+        out.push_str(vars)
+    }
+    if op.len() > 0u64 {
+        out.push_str(",\"operationName\":")
+        out.push_str(std.json.encode(op))
+    }
+    out.push_byte(125u8)
+    out.to_str() ?? ""
+}
+
+@derive(Eq, Show)
+pub struct GraphQlSpec {
+    pub url: str,
+    pub query: str,
+    pub variables_json: str = "",
+    pub operation_name: str = "",
+}
+
+/// Constructs a POST `RequestSpec` configured for any GraphQL API (GitLab, GitHub, Linear, etc.).
+pub fn build_graphql_request(spec: GraphQlSpec) -> RequestSpec fails { GraphQlError } {
+    let req = RequestSpec.new(.Post, spec.url)
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Accept", "application/json")
+    req.body = build_graphql_body(spec.query, spec.variables_json, spec.operation_name)?
+    req
+}
+
+/// Checks if a GraphQL HTTP 200 JSON payload contains a non-empty top-level `"errors"` array
+/// and returns its full un-truncated raw JSON slice using zero-DOM `std.json.Cursor`.
+pub fn detect_graphql_errors(bytes: [u8]) -> Option<str> {
+    let cur = std.json.Cursor.new(bytes)
+    let err_opt = try { cur.get_field("errors")? } catch { std.json.Bad { .. } => return .None }
+    if err_opt is .Some(err_cur) {
+        let kind = try { err_cur.kind()? } catch { std.json.Bad { .. } => return .None }
+        if kind is .Array {
+            let iter = err_cur
+            let first = try { iter.next_elem()? } catch { std.json.Bad { .. } => return .None }
+            if first is .Some(_) {
+                let raw = try { err_cur.raw()? } catch { std.json.Bad { .. } => return .None }
+                return .Some(std.text.from_utf8_slice(raw) ?? "")
+            }
+        }
+    }
+    .None
+}
+
+/// Extracts `query` and `variables` from a saved GraphQL JSON body (for Desktop UI auto-population).
+pub fn parse_graphql_body(body: str) -> Option<(str, str)> {
+    let b: [u8] = body
+    let cur = std.json.Cursor.new(b)
+    let q_opt = try { cur.opt_str("query")? } catch { std.json.Bad { .. } => return .None }
+    if q_opt is .Some(q) {
+        let vars_opt: Option<str> = try {
+            if cur.get_field("variables")? is .Some(vc) {
+                let raw = vc.raw()?
+                .Some(std.text.from_utf8_slice(raw) ?? "")
+            } else {
+                .None
+            }
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        return .Some((q, vars_opt ?? ""))
+    }
+    .None
+}
+
+/// Hydrates any `EnvSource.OsEnv { var_name }` environment entries from the OS environment,
+/// returning a list of any unset OS variable names so callers can warn or fail fast.
+pub fn hydrate_os_env(mut env: Environment) -> Vec<str> needs { std.sys.Env } {
+    let unset: Vec<str> = []
+    for v in mut env.vars {
+        match v.source {
+            .OsEnv { var_name } => {
+                if var_name.len() > 0u64 {
+                    if std.sys.Env.var(var_name) is .Some(actual) {
+                        v.value = actual
+                        v.secret = true
+                    } else {
+                        v.value = ""
+                        v.secret = true
+                        if !unset.contains(var_name) {
+                            unset.push(var_name.clone())
+                        }
+                    }
+                }
+            }
+            .Literal => {
+                if v.value.starts_with("env:") {
+                    let b: [u8] = v.value
+                    let var_name = (std.text.from_utf8_slice(b[4..b.len()]) ?? "").trim()
+                    if var_name.len() > 0u64 {
+                        v.source = .OsEnv { var_name: var_name.clone() }
+                        if std.sys.Env.var(var_name) is .Some(actual) {
+                            v.value = actual
+                            v.secret = true
+                        } else {
+                            v.value = ""
+                            v.secret = true
+                            if !unset.contains(var_name) {
+                                unset.push(var_name)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    unset
+}

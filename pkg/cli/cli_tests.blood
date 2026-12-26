@@ -1,0 +1,7 @@
+namespace coagula
+
+test "cli help_text renders brand header" {
+    let txt = help_text(false)
+    assert txt.contains("COAGULA")
+    assert txt.contains("MCP Server")
+}

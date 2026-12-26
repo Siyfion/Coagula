@@ -1,0 +1,12 @@
+Package {
+    name: "coagula.tui"
+    deps: [
+        Dep { name: "coagula.core" }
+        Dep { name: "coagula.engine", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+    ]
+}

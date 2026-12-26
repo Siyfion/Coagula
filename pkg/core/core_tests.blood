@@ -1,0 +1,324 @@
+namespace coagula.core
+
+test "template interpolation tracks and redacts secrets including prefixes" {
+    let env = Environment.new("staging")
+    env.set("BASE_URL", "https://api.example.com", false)
+    env.set("API_TOKEN", "sk_live_super_secret_token_999888777", true)
+
+    let req = RequestSpec.new(.Post, "{{BASE_URL}}/v1/charges")
+    req.add_header("Authorization", "Bearer {{API_TOKEN}}")
+    req.add_header("X-Trace", "trace-{{MISSING_ID}}")
+    req.add_header("X-Disabled", "skip-me")
+    req.headers[2].enabled = false
+    req.body = "{\"key\":\"{{API_TOKEN}}\"}"
+
+    let resolved = resolve_request(req, env)
+    assert resolved.spec.url == "https://api.example.com/v1/charges"
+    assert resolved.spec.header_value("authorization") == .Some("Bearer sk_live_super_secret_token_999888777")
+    assert resolved.spec.header_value("x-disabled") is .None
+    assert resolved.secrets_used.len() >= 1u64
+    assert resolved.missing_vars.len() == 1u64
+    assert resolved.missing_vars[0] == "MISSING_ID"
+
+    let scrubbed = scrub_request(resolved.spec, resolved.secrets_used.view_of())
+    assert scrubbed.header_value("authorization") == .Some("[REDACTED]")
+    assert !scrubbed.body.contains("sk_live_super_secret")
+    assert scrubbed.body.contains("[REDACTED]")
+
+    // Verify truncated prefix redaction closes truncation bypasses
+    let partial_echo = "echo: sk_live_super_se"
+    let redacted_partial = redact_secrets(partial_echo, resolved.secrets_used.view_of())
+    assert !redacted_partial.contains("sk_live_super_se")
+    assert redacted_partial.contains("[REDACTED]")
+
+    // Verify scrub_response strips Set-Cookie and reflected tokens before truncation
+    let raw_resp = ResponseData {
+        status: 200u16,
+        headers: [
+            Header { name: "Set-Cookie", value: "session=secret_cookie_val; HttpOnly" },
+            Header { name: "Content-Type", value: "application/json" },
+        ],
+        body: std.bytes.of_str("{\"echo\":\"sk_live_super_secret_token_999888777\"}"),
+        size_bytes: 47u64,
+    }
+    let safe_resp = scrub_response(raw_resp, resolved.secrets_used.view_of())
+    assert safe_resp.header_value("set-cookie") == .Some("[REDACTED]")
+    assert safe_resp.header_value("content-type") == .Some("application/json")
+    assert !safe_resp.body_text().contains("sk_live_super_secret")
+}
+
+test "json shape samples multiple array elements and detects optional/nullable fields" {
+    let payload = "{\"ok\":true,\"items\":[{\"id\":1,\"name\":\"Ada\",\"bio\":null},{\"id\":2,\"name\":\"Grace\",\"bio\":\"Admiral\",\"badge\":\"gold\"}]}"
+    let b: [u8] = payload
+    let shape = extract_json_shape(b)?
+    assert shape.contains("\"ok\": bool (true)")
+    assert shape.contains("; len=2]")
+    assert shape.contains("\"bio\": str (\"Admiral\") | null")
+    assert shape.contains("\"badge\"?: str (\"gold\")")
+
+    // Verify bounded output cap
+    let capped = extract_json_shape(b, ShapeOptions { max_output_bytes: 32u64 })?
+    assert capped.contains("truncated")
+
+    // Verify fast-path counting beyond sample_array_elems (8) and malformed tail rejection
+    let big = std.bytes.Bytes.with_capacity(1024u64)
+    big.push_str("{\"rows\":[")
+    for i in 0..25u64 {
+        if i > 0u64 { big.push_byte(44u8) }
+        big.push_str("{\"id\":")
+        big.push_u64(i)
+        big.push_str(",\"ok\":true}")
+    }
+    big.push_str("]}")
+    let big_shape = extract_json_shape(big.view_of())?
+    assert big_shape.contains("; len=25]")
+
+    let bad_tail: [u8] = "[{\"a\":1},{\"a\":2},{\"a\":3},{\"a\":4},{\"a\":5},{\"a\":6},{\"a\":7},{\"a\":8},{\"a\":9},{BROKEN}]"
+    let rejected = try {
+        let _ = extract_json_shape(bad_tail)?
+        false
+    } catch {
+        std.json.Bad { .. } => true
+    }
+    assert rejected
+}
+
+test "json path extraction handles nested paths, negative indices, wildcards, slices, and sibling hints" {
+    let payload = "{\"data\":{\"users\":[{\"id\":10,\"name\":\"Ada\"},{\"id\":20,\"name\":\"Linus\"},{\"id\":30,\"name\":\"Ken\"}]}}"
+    let b: [u8] = payload
+    assert extract_json_path(b, "data.users[1].name")? == "\"Linus\""
+    assert extract_json_path(b, "$.data.users[0].id")? == "10"
+    assert extract_json_path(b, "data.users[-1].name")? == "\"Ken\""
+    assert extract_json_path(b, "data.users[-2].name")? == "\"Linus\""
+    assert extract_json_path(b, "data.users[*].id")? == "[10,20,30]"
+    assert extract_json_path(b, "data.users[0:2].name")? == "[\"Ada\",\"Linus\"]"
+    assert extract_json_path(b, "data.users[1:].id")? == "[20,30]"
+
+    let saw_hint = try {
+        let _ = extract_json_path(b, "data.typo")?
+        false
+    } catch {
+        ExtractError.NotFound { available_keys, .. } => available_keys.len() == 1u64 && available_keys[0] == "users"
+        ExtractError.BadJson { .. } | ExtractError.InvalidPath { .. } => false
+    }
+    assert saw_hint
+}
+
+test "curl import and export round-trip escapes single quotes" {
+    let cmd = "curl -X POST 'https://api.example.com/v1/items' \\\n  -H 'Authorization: Bearer tok' \\\n  -H 'Content-Type: application/json' \\\n  --data-raw '{\"name\":\"coagula\"}'"
+    let req = parse_curl(cmd)?
+    assert req.method == .Post
+    assert req.url == "https://api.example.com/v1/items"
+    assert req.header_value("authorization") == .Some("Bearer tok")
+    assert req.body == "{\"name\":\"coagula\"}"
+
+    req.body = "{\"note\":\"it's fast\"}"
+    let exported = to_curl(req)
+    assert exported.contains("-X POST")
+    assert exported.contains("'\\''")
+}
+
+test "collection toml preserves env:VAR references without writing hydrated plaintext" {
+    let src = "name = \"demo\"\nbase_url = \"http://localhost:8080\"\n\n[env.local]\nHOST = \"http://127.0.0.1:8080\"\nTOKEN = \"env:MY_SECRET_TOKEN\"\n\n[[request]]\nname = \"health\"\nmethod = \"GET\"\nurl = \"{{HOST}}/health\"\n"
+    let col = parse_collection_toml(src)?
+    let env_opt = col.find_env("local")
+    assert env_opt is .Some(_)
+    if env_opt is .Some(e) {
+        let tok = e.get("TOKEN")
+        assert tok is .Some(_)
+        if tok is .Some(t) {
+            assert t.secret
+            assert t.source == .OsEnv { var_name: "MY_SECRET_TOKEN" }
+        }
+    }
+    // Simulate hydration in memory, then verify serialization still emits env:MY_SECRET_TOKEN
+    if col.envs.len() > 0u64 {
+        for v in mut col.envs[0].vars {
+            if v.key == "TOKEN" {
+                v.value = "ghp_SUPER_LIVE_SECRET_NEVER_WRITE"
+            }
+        }
+    }
+    let out = serialize_collection_toml(col)
+    assert out.contains("\"env:MY_SECRET_TOKEN\"")
+    assert !out.contains("ghp_SUPER_LIVE_SECRET_NEVER_WRITE")
+}
+
+test "diff_responses normalizes JSON and ignores volatile fields" {
+    let left_body = "{\"id\":1,\"status\":\"active\",\"request_id\":\"aaa\",\"meta\":{\"ts\":100}}"
+    let right_body = "{\"id\":1,\"status\":\"active\",\"request_id\":\"bbb\",\"meta\":{\"ts\":200}}"
+    let left = ResponseData { status: 200u16, body: std.bytes.of_str(left_body) }
+    let right = ResponseData { status: 200u16, body: std.bytes.of_str(right_body) }
+    let ignored: Vec<str> = ["request_id", "meta.ts"]
+    let d = diff_responses_with_options("staging", left, "prod", right, ignored.view_of(), 4096u64)
+    assert !d.body_changed
+    assert d.added_lines == 0u64
+}
+
+test "bench summary excludes transport failures from req/s and caps outlier histogram" {
+    let samples: Vec<u64> = []
+    for _ in 0..99u64 {
+        samples.push(1000000u64)
+    }
+    samples.push(500000000u64) // massive 500ms outlier
+    let statuses: Vec<StatusCount> = [
+        StatusCount { status: 200u16, count: 90u64 },
+        StatusCount { status: 429u16, count: 10u64 },
+    ]
+    let r = summarize_bench("http://localhost/ping", "GET", 4u64, 1000000000u64, 512u64, 50u64, move samples, move statuses)
+    assert r.total_requests == 150u64
+    assert r.succeeded == 100u64
+    assert r.failed == 50u64
+    assert r.http_2xx == 90u64
+    assert r.http_4xx == 10u64
+    assert r.rate_limited_429 == 10u64
+    // Only 100 completed responses in 1s -> 100.0 req/s (NOT 150.0!)
+    assert r.req_per_sec_x10 == 1000u64
+    assert r.good_req_per_sec_x10 == 900u64
+    assert r.overflow_count >= 1u64
+    let rendered = render_bench_report(r, false)
+    assert rendered.contains("100.0 req/s")
+    assert rendered.contains("p90 ")
+    assert rendered.contains("mean ")
+    assert rendered.contains("p99-capped")
+}
+
+test "graphql body builder validates variables JSON and parses back" {
+    let q = "{ project(fullPath: \"gitlab-org/gitlab\") { id name } }"
+    let body = build_graphql_body(q, "{\"first\":5}", "GetProject")?
+    assert body.contains("\\\"gitlab-org/gitlab\\\"")
+    assert body.contains("\"variables\":{\"first\":5}")
+    assert body.contains("\"operationName\":\"GetProject\"")
+
+    let parsed = parse_graphql_body(body)
+    assert parsed is .Some(_)
+
+    // Reject malformed variables JSON
+    let rejected = false
+    try {
+        let _ = build_graphql_body(q, "{not valid json", "")?
+    } catch {
+        GraphQlError.InvalidVariables { .. } => { rejected = true }
+    }
+    assert rejected
+
+    let err_payload = "{\"data\":null,\"errors\":[{\"message\":\"Not authorized\"}]}"
+    let err_b: [u8] = err_payload
+    assert detect_graphql_errors(err_b) is .Some(_)
+}
+
+test "egress policy blocks SSRF, cloud IMDS, traversal, and secret exfiltration" {
+    let pol = parse_policy_toml("[egress]\nallow_private_ips = false\nblock_cloud_metadata = true\nallowed_hosts = [\"api.github.com\", \"*.gitlab.com\"]\nworkspace_roots = [\"C:/work/proj\"]\n[bench]\nmax_requests = 500\nmax_concurrency = 16\n[secrets]\nGITHUB_TOKEN = [\"api.github.com\"]\n")?
+
+    // Public allowed host passes
+    let host = check_policy_url(pol, "https://api.github.com/zen")?
+    assert host == "api.github.com"
+
+    // Cloud metadata blocked
+    let imds_blocked = try {
+        let _ = check_policy_url(pol, "http://169.254.169.254/latest/meta-data/")?
+        false
+    } catch {
+        PolicyError.CloudMetadataBlocked { .. } => true
+        PolicyError.InvalidUrl { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } => false
+    }
+    assert imds_blocked
+
+    // Private IP blocked
+    let priv_blocked = try {
+        let _ = check_policy_url(pol, "http://127.0.0.1:8080/admin")?
+        false
+    } catch {
+        PolicyError.PrivateIpDenied { .. } => true
+        PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } => false
+    }
+    assert priv_blocked
+
+    // Domain-bound secret exfiltration blocked (GITHUB_TOKEN sent to gitlab.com)
+    let exfil_req = RequestSpec.new(.Get, "https://sub.gitlab.com/leak")
+    let used: Vec<str> = ["GITHUB_TOKEN"]
+    let exfil_blocked = try {
+        check_policy_request(pol, exfil_req, used.view_of())?
+        false
+    } catch {
+        PolicyError.SecretExfiltrationBlocked { .. } => true
+        PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } => false
+    }
+    assert exfil_blocked
+
+    // Path traversal blocked
+    let path_blocked = try {
+        check_policy_path(pol, "../secrets.toml")?
+        false
+    } catch {
+        PolicyError.PathOutsideWorkspace { .. } => true
+        PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } => false
+    }
+    assert path_blocked
+}
+
+/// Benchmark: extracting JSON shape from a large repeated array payload via zero-DOM Cursor.
+pub fn bench_shape_large_json(mut b: std.perf.Bencher) -> u64 {
+    let buf = std.bytes.Bytes.with_capacity(65536u64)
+    buf.push_str("{\"ok\":true,\"items\":[")
+    for i in 0..500u64 {
+        if i > 0u64 {
+            buf.push_byte(44u8)
+        }
+        buf.push_str("{\"id\":")
+        buf.push_u64(i)
+        buf.push_str(",\"name\":\"user_")
+        buf.push_u64(i)
+        buf.push_str("\",\"active\":true,\"score\":98.5}")
+    }
+    buf.push_str("]}")
+    let bytes = buf.view_of()
+    let total: u64 = 0u64
+    while b.step() {
+        let s = extract_json_shape(bytes) ?? ""
+        total += s.len()
+    }
+    total
+}
+
+/// Benchmark: zero-DOM JSON path extraction on nested array element.
+pub fn bench_extract_json_path(mut b: std.perf.Bencher) -> u64 {
+    let buf = std.bytes.Bytes.with_capacity(65536u64)
+    buf.push_str("{\"ok\":true,\"items\":[")
+    for i in 0..500u64 {
+        if i > 0u64 {
+            buf.push_byte(44u8)
+        }
+        buf.push_str("{\"id\":")
+        buf.push_u64(i)
+        buf.push_str(",\"name\":\"user_")
+        buf.push_u64(i)
+        buf.push_str("\",\"active\":true,\"score\":98.5}")
+    }
+    buf.push_str("]}")
+    let bytes = buf.view_of()
+    let total: u64 = 0u64
+    while b.step() {
+        let s = extract_json_path(bytes, "items[499].name") ?? ""
+        total += s.len()
+    }
+    total
+}
+
+/// Benchmark: template interpolation + structural secret redaction.
+pub fn bench_interpolate_and_redact(mut b: std.perf.Bencher) -> u64 {
+    let env = Environment.new("prod")
+    env.set("BASE_URL", "https://api.example.com", false)
+    env.set("API_KEY", "sk_live_benchmark_secret_token_987654", true)
+    let req = RequestSpec.new(.Post, "{{BASE_URL}}/v1/charges")
+    req.add_header("Authorization", "Bearer {{API_KEY}}")
+    req.add_header("Content-Type", "application/json")
+    req.body = "{\"token\":\"{{API_KEY}}\",\"amount\":4200}"
+    let total: u64 = 0u64
+    while b.step() {
+        let res = resolve_request(req, env)
+        let safe = scrub_request(res.spec, res.secrets_used.view_of())
+        total += safe.url.len() + safe.body.len()
+    }
+    total
+}

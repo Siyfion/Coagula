@@ -1,0 +1,2233 @@
+namespace coagula.ui
+
+// Obsidian & Arterial Crimson GPU Palette — Flush Hairline Edition
+pub const HEX_VOID: u32 = 0x070709u32
+pub const HEX_SURFACE: u32 = 0x0C0C10u32
+pub const HEX_ELEVATED: u32 = 0x13131Au32
+pub const HEX_HOVER: u32 = 0x191923u32
+pub const HEX_WELL: u32 = 0x09090Du32
+pub const HEX_BORDER: u32 = 0x22222Eu32
+pub const HEX_HAIRLINE: u32 = 0x191922u32
+pub const HEX_CRIMSON: u32 = 0xE11D48u32
+pub const HEX_CRIMSON_HOVER: u32 = 0xFB2C56u32
+pub const HEX_CRIMSON_SOFT: u32 = 0x260A13u32
+pub const HEX_CRIMSON_TEXT: u32 = 0xFB7185u32
+pub const HEX_TEXT: u32 = 0xF4F4F6u32
+pub const HEX_TEXT_DIM: u32 = 0xA1A1B2u32
+pub const HEX_MUTED: u32 = 0x6E6E80u32
+pub const HEX_OK: u32 = 0x22C55Eu32
+pub const HEX_OK_SOFT: u32 = 0x0B2416u32
+pub const HEX_STR: u32 = 0x4ADE80u32
+pub const HEX_WARN: u32 = 0xF59E0Bu32
+pub const HEX_WARN_SOFT: u32 = 0x271B08u32
+pub const HEX_ERR: u32 = 0xEF4444u32
+pub const HEX_ERR_SOFT: u32 = 0x2B0C10u32
+pub const HEX_INFO: u32 = 0x38BDF8u32
+
+priv fn fuzzy_matches(query: str, hay: str) -> bool {
+    if query.len() == 0u64 {
+        return true
+    }
+    let nb: [u8] = query
+    let hb: [u8] = hay
+    fuzzy.is_subseq(nb, hb, .Fold)
+}
+
+priv fn col(hex: u32) -> ui.Color {
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+@derive(Copy, Eq, Show)
+pub enum SidebarMode {
+    Collections,
+    History,
+    Env,
+}
+
+@derive(Copy, Eq, Show)
+pub enum RequestTab {
+    None,
+    Params,
+    Headers,
+    Body,
+    GraphQl,
+    Diff,
+    Bench,
+    ImportCurl,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DesktopTab {
+    Body,
+    Shape,
+    Headers,
+    Diff,
+    Bench,
+    Curl,
+}
+
+@derive(Eq, Show)
+pub struct ResponseSnapshot {
+    pub response: Option<coagula.core.ResponseData> = .None,
+    pub pretty: str = "",
+    pub shape: str = "",
+    pub diff: Option<coagula.core.ResponseDiff> = .None,
+    pub bench: Option<coagula.core.BenchReport> = .None,
+    pub error_banner: str = "",
+    pub warning_banner: str = "",
+    pub secrets_redacted: u64 = 0u64,
+}
+
+@derive(Eq, Show)
+pub enum DesktopMsg {
+    SelectRequest { idx: u64 },
+    SetSidebar { mode: SidebarMode },
+    RefreshHistory,
+    LoadHistoryEntry { idx: u64 },
+    UpdateFilter { text: str },
+    UpdateUrl { text: str },
+    UpdateBody { text: str },
+    UpdateParamKey { text: str },
+    UpdateParamVal { text: str },
+    AddParam,
+    RemoveParam { idx: u64 },
+    UpdateHeaderKey { text: str },
+    UpdateHeaderVal { text: str },
+    AddHeader,
+    ToggleHeader { idx: u64 },
+    RemoveHeader { idx: u64 },
+    UpdateEnvKey { text: str },
+    UpdateEnvVal { text: str },
+    AddEnvVar,
+    FormatBody,
+    UpdateGqlQuery { text: str },
+    UpdateGqlVars { text: str },
+    SendGraphQl,
+    UpdateDiffUrl { text: str },
+    UpdateDiffIgnore { text: str },
+    RunDiff,
+    UpdateBenchN { text: str },
+    UpdateBenchC { text: str },
+    RunBenchConfigured,
+    UpdateCurlInput { text: str },
+    ImportCurl,
+    ToggleMethodPicker,
+    PickMethod { method: coagula.core.HttpMethod },
+    CycleMethod,
+    NextEnv,
+    SetReqTab { tab: RequestTab },
+    SetTab { tab: DesktopTab },
+    UpdateExtractQuery { text: str },
+    RunExtract,
+    UpdateFindQuery { text: str },
+    ToggleShowAllLines,
+    TogglePalette,
+    UpdatePaletteQuery { text: str },
+    CloseOverlays,
+    Send,
+    Bench100,
+    SaveCollection,
+    NewRequest,
+    DuplicateRequest,
+    DeleteRequest { idx: u64 },
+}
+
+@derive(Eq, Show)
+pub struct CachedCodeLine {
+    pub line_num: str,
+    pub is_kv: bool,
+    pub key_part: str,
+    pub val_part: str,
+    pub val_color: u32,
+    pub raw: str,
+}
+
+@derive(Eq, Show)
+pub struct CachedDiffLine {
+    pub raw: str,
+    pub color_kind: u8,
+}
+
+pub struct DesktopState {
+    pub collection: coagula.core.Collection,
+    pub saved_requests: Vec<coagula.core.RequestSpec> = [],
+    pub snapshots: Vec<ResponseSnapshot> = [],
+    pub collection_path: str = "",
+    pub history_db: str = "coagula-history.db",
+    pub history_schema_ready: bool = false,
+    pub history_entries: Vec<coagula.engine.HistoryEntry> = [],
+    pub sidebar_mode: SidebarMode = .Collections,
+    pub selected_idx: u64 = 0u64,
+    pub env_idx: u64 = 0u64,
+    pub filter: str = "",
+    pub req_tab: RequestTab = .Headers,
+    pub active_tab: DesktopTab = .Body,
+    pub active_req: coagula.core.RequestSpec = coagula.core.RequestSpec.new(.Get, "https://httpbin.org/json"),
+    pub method_picker_open: bool = false,
+    pub palette_open: bool = false,
+    pub palette_query: str = "",
+    pub new_param_key: str = "",
+    pub new_param_val: str = "",
+    pub new_hdr_key: str = "",
+    pub new_hdr_val: str = "",
+    pub new_env_key: str = "",
+    pub new_env_val: str = "",
+    pub gql_query: str = "{ project(fullPath: \"gitlab-org/gitlab\") { id name starCount forksCount } }",
+    pub gql_vars: str = "",
+    pub diff_url: str = "https://httpbin.org/uuid",
+    pub diff_ignore: str = "timestamp,request_id",
+    pub bench_n_text: str = "100",
+    pub bench_c_text: str = "16",
+    pub curl_input: str = "",
+    pub extract_query: str = "",
+    pub extract_result: str = "",
+    pub find_query: str = "",
+    pub show_all_lines: bool = false,
+    pub last_response: Option<coagula.core.ResponseData> = .None,
+    pub last_pretty: str = "",
+    pub last_shape: str = "",
+    pub last_diff: Option<coagula.core.ResponseDiff> = .None,
+    pub last_bench: Option<coagula.core.BenchReport> = .None,
+    pub error_banner: str = "",
+    pub warning_banner: str = "",
+    pub status_line: str = "Ready  •  Ctrl+Enter Send  •  Ctrl+S Save  •  Ctrl+K Command Palette",
+    pub secrets_redacted: u64 = 0u64,
+    // Precomputed per-mutation UI view caches (eliminates 60fps per-frame parsing & allocations!)
+    pub cached_dirty_flags: Vec<bool> = [],
+    pub cached_any_dirty: bool = false,
+    pub cached_qparams: Vec<(str, str)> = [],
+    pub cached_url_preview: str = "",
+    pub cached_curl: str = "",
+    pub cached_find_lower: str = "",
+    pub cached_pretty_lines: Vec<CachedCodeLine> = [],
+    pub cached_shape_lines: Vec<CachedCodeLine> = [],
+    pub cached_diff_lines: Vec<CachedDiffLine> = [],
+}
+
+priv fn sync_gql_from_request(mut s: DesktopState) {
+    if coagula.core.parse_graphql_body(s.active_req.body) is .Some(pair) {
+        s.gql_query = pair.0
+        s.gql_vars = pair.1
+    }
+}
+
+pub fn DesktopState.from_collection_with_path(
+    move c: coagula.core.Collection,
+    collection_path: str = "",
+    history_db: str = "coagula-history.db",
+) -> DesktopState {
+    let saved: Vec<coagula.core.RequestSpec> = []
+    let snaps: Vec<ResponseSnapshot> = []
+    for r in c.requests {
+        saved.push(r.clone())
+        snaps.push(ResponseSnapshot {})
+    }
+    let active = if c.requests.len() > 0u64 {
+        c.requests[0].clone()
+    } else {
+        coagula.core.RequestSpec.new(.Get, "https://httpbin.org/json")
+    }
+    let initial_req_tab = if coagula.core.parse_graphql_body(active.body) is .Some(_) {
+        RequestTab.GraphQl
+    } else if active.body.len() > 0u64 {
+        RequestTab.Body
+    } else {
+        RequestTab.Headers
+    }
+    let state = DesktopState {
+        collection: c,
+        saved_requests: saved,
+        snapshots: snaps,
+        collection_path: collection_path.clone(),
+        history_db: history_db.clone(),
+        active_req: active,
+        req_tab: initial_req_tab,
+    }
+    sync_gql_from_request(mut state)
+    refresh_request_derived_cache(mut state)
+    refresh_dirty_cache(mut state)
+    state
+}
+
+pub fn DesktopState.from_collection(move c: coagula.core.Collection) -> DesktopState {
+    DesktopState.from_collection_with_path(move c, "", "coagula-history.db")
+}
+
+pub fn DesktopState.current_env(s: DesktopState) -> coagula.core.Environment {
+    if s.collection.envs.len() > 0u64 && s.env_idx < s.collection.envs.len() {
+        s.collection.envs[s.env_idx].clone()
+    } else {
+        coagula.core.Environment.new("default")
+    }
+}
+
+priv fn build_code_line_cache(text: str, with_line_nums: bool) -> Vec<CachedCodeLine> {
+    let out: Vec<CachedCodeLine> = []
+    if text.len() == 0u64 {
+        return out
+    }
+    let idx: u64 = 0u64
+    for ln in text.lines() {
+        idx += 1u64
+        let lnum = if with_line_nums { pad_line_num(idx) } else { "" }
+        if split_json_kv_line(ln) is .Some(kv) {
+            let vcol = json_value_color(kv.1)
+            out.push(CachedCodeLine {
+                line_num: lnum,
+                is_kv: true,
+                key_part: kv.0,
+                val_part: kv.1,
+                val_color: vcol,
+                raw: ln.clone(),
+            })
+        } else {
+            let vcol = json_value_color(ln)
+            out.push(CachedCodeLine {
+                line_num: lnum,
+                is_kv: false,
+                key_part: "",
+                val_part: "",
+                val_color: vcol,
+                raw: ln.clone(),
+            })
+        }
+    }
+    out
+}
+
+priv fn build_diff_line_cache(diff_opt: Option<coagula.core.ResponseDiff>) -> Vec<CachedDiffLine> {
+    let out: Vec<CachedDiffLine> = []
+    if diff_opt is .Some(d) {
+        if d.body_changed {
+            for ln in d.unified_diff.lines() {
+                let kind: u8 = if ln.starts_with("+") && !ln.starts_with("+++") {
+                    1u8
+                } else if ln.starts_with("-") && !ln.starts_with("---") {
+                    2u8
+                } else if ln.starts_with("@@") {
+                    3u8
+                } else {
+                    0u8
+                }
+                out.push(CachedDiffLine { raw: ln.clone(), color_kind: kind })
+            }
+        }
+    }
+    out
+}
+
+priv fn refresh_dirty_cache(mut s: DesktopState) {
+    let n = s.collection.requests.len()
+    let flags: Vec<bool> = Vec.with_capacity<bool>(n)
+    let any = n != s.saved_requests.len()
+    for i in 0..n {
+        let d = is_request_dirty(s, i)
+        if d {
+            any = true
+        }
+        flags.push(d)
+    }
+    s.cached_dirty_flags = flags
+    s.cached_any_dirty = any
+}
+
+priv fn refresh_request_derived_cache(mut s: DesktopState) {
+    s.cached_qparams = parse_query_params(s.active_req.url)
+    if s.active_req.url.contains("{{") {
+        let env = s.current_env()
+        let rendered = coagula.core.render_template(s.active_req.url, env)
+        s.cached_url_preview = coagula.core.redact_secrets(rendered.text, rendered.secrets_used.view_of())
+    } else {
+        s.cached_url_preview = ""
+    }
+    s.cached_curl = coagula.core.to_curl(s.active_req)
+}
+
+priv fn refresh_response_line_caches(mut s: DesktopState) {
+    s.cached_pretty_lines = build_code_line_cache(s.last_pretty, true)
+    s.cached_shape_lines = build_code_line_cache(s.last_shape, false)
+    s.cached_diff_lines = build_diff_line_cache(s.last_diff)
+}
+
+priv fn is_request_dirty(s: DesktopState, idx: u64) -> bool {
+    if idx >= s.collection.requests.len() {
+        return false
+    }
+    if idx >= s.saved_requests.len() {
+        return true
+    }
+    let cur = if idx == s.selected_idx { s.active_req } else { s.collection.requests[idx] }
+    cur != s.saved_requests[idx]
+}
+
+priv fn commit_active_to_slot(mut s: DesktopState) {
+    if s.selected_idx < s.collection.requests.len() {
+        s.collection.requests[s.selected_idx] = s.active_req.clone()
+    }
+    while s.snapshots.len() < s.collection.requests.len() {
+        s.snapshots.push(ResponseSnapshot {})
+    }
+    if s.selected_idx < s.snapshots.len() {
+        s.snapshots[s.selected_idx] = ResponseSnapshot {
+            response: s.last_response.clone(),
+            pretty: s.last_pretty.clone(),
+            shape: s.last_shape.clone(),
+            diff: s.last_diff.clone(),
+            bench: s.last_bench.clone(),
+            error_banner: s.error_banner.clone(),
+            warning_banner: s.warning_banner.clone(),
+            secrets_redacted: s.secrets_redacted,
+        }
+    }
+}
+
+priv fn load_slot_into_active(mut s: DesktopState, idx: u64) {
+    if idx >= s.collection.requests.len() {
+        return
+    }
+    s.selected_idx = idx
+    s.active_req = s.collection.requests[idx].clone()
+    sync_gql_from_request(mut s)
+    if coagula.core.parse_graphql_body(s.active_req.body) is .Some(_) {
+        s.req_tab = .GraphQl
+    }
+    if idx < s.snapshots.len() {
+        let snap = s.snapshots[idx].clone()
+        s.last_response = snap.response
+        s.last_pretty = snap.pretty
+        s.last_shape = snap.shape
+        s.last_diff = snap.diff
+        s.last_bench = snap.bench
+        s.error_banner = snap.error_banner
+        s.warning_banner = snap.warning_banner
+        s.secrets_redacted = snap.secrets_redacted
+    } else {
+        s.last_response = .None
+        s.last_pretty = ""
+        s.last_shape = ""
+        s.last_diff = .None
+        s.last_bench = .None
+        s.error_banner = ""
+        s.warning_banner = ""
+        s.secrets_redacted = 0u64
+    }
+    s.extract_result = ""
+    s.show_all_lines = false
+    refresh_request_derived_cache(mut s)
+    refresh_response_line_caches(mut s)
+    refresh_dirty_cache(mut s)
+}
+
+priv fn parse_query_params(url: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let q_idx = try { url.find("?")? } catch { std.NotFound { .. } => return out }
+    let ub: [u8] = url
+    let q_str = std.text.from_utf8_slice(ub[(q_idx + 1u64)..ub.len()]) ?? ""
+    if q_str.len() == 0u64 {
+        return out
+    }
+    for part in q_str.split("&") {
+        if part.len() == 0u64 {
+            continue
+        }
+        let eq_opt: Option<u64> = try { .Some(part.find("=")?) } catch { std.NotFound { .. } => .None }
+        if eq_opt is .Some(eq) {
+            let pb: [u8] = part
+            let k = std.text.from_utf8_slice(pb[0..eq]) ?? ""
+            let v = std.text.from_utf8_slice(pb[(eq + 1u64)..pb.len()]) ?? ""
+            out.push((k, v))
+        } else {
+            out.push((part.clone(), ""))
+        }
+    }
+    out
+}
+
+priv fn rebuild_url_with_params(url: str, params: [(str, str)]) -> str {
+    let base = try {
+        let q_idx = url.find("?")?
+        let ub: [u8] = url
+        std.text.from_utf8_slice(ub[0..q_idx]) ?? url.clone()
+    } catch {
+        std.NotFound { .. } => url.clone()
+    }
+    if params.len() == 0u64 {
+        return base
+    }
+    let out = std.bytes.Bytes.with_capacity(base.len() + 64u64)
+    out.push_str(base)
+    out.push_byte(63u8)
+    for i in 0..params.len() {
+        if i > 0u64 {
+            out.push_byte(38u8)
+        }
+        out.push_str(params[i].0)
+        out.push_byte(61u8)
+        out.push_str(params[i].1)
+    }
+    out.to_str() ?? base
+}
+
+priv fn next_http_method(m: coagula.core.HttpMethod) -> coagula.core.HttpMethod {
+    match m {
+        .Get => .Post
+        .Post => .Put
+        .Put => .Patch
+        .Patch => .Delete
+        .Delete => .Head
+        .Head => .Options
+        .Options => .Get
+    }
+}
+
+priv fn method_hex(m: coagula.core.HttpMethod) -> u32 {
+    match m {
+        .Get => HEX_OK
+        .Post => HEX_CRIMSON
+        .Put => HEX_WARN
+        .Patch => HEX_WARN
+        .Delete => HEX_ERR
+        .Head => HEX_INFO
+        .Options => HEX_TEXT_DIM
+    }
+}
+
+priv fn method_short(m: coagula.core.HttpMethod) -> str {
+    match m {
+        .Get => "GET"
+        .Post => "POST"
+        .Put => "PUT"
+        .Patch => "PATCH"
+        .Delete => "DEL"
+        .Head => "HEAD"
+        .Options => "OPT"
+    }
+}
+
+priv fn status_hex(code: u16) -> u32 {
+    if code >= 200u16 && code < 300u16 {
+        HEX_OK
+    } else if code >= 300u16 && code < 400u16 {
+        HEX_INFO
+    } else if code >= 400u16 && code < 500u16 {
+        HEX_WARN
+    } else {
+        HEX_ERR
+    }
+}
+
+priv fn status_bg_hex(code: u16) -> u32 {
+    if code >= 200u16 && code < 300u16 {
+        HEX_OK_SOFT
+    } else if code >= 400u16 && code < 500u16 {
+        HEX_WARN_SOFT
+    } else {
+        HEX_ERR_SOFT
+    }
+}
+
+priv fn format_engine_error(e: coagula.engine.Error) -> str {
+    match e {
+        .InvalidHeader { name, message } => "Invalid header '$name': $message"
+        .HttpFailed { message } => message.clone()
+        .PolicyDenied { message } => "Policy denied: $message"
+    }
+}
+
+priv fn join_str_list(items: [str]) -> str {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    for i in 0..items.len() {
+        if i > 0u64 {
+            out.push_str(", ")
+        }
+        out.push_str(items[i])
+    }
+    out.to_str() ?? ""
+}
+
+priv fn pad_line_num(n: u64) -> str {
+    if n < 10u64 {
+        "   $n"
+    } else if n < 100u64 {
+        "  $n"
+    } else if n < 1000u64 {
+        " $n"
+    } else {
+        "$n"
+    }
+}
+
+/// Splits a pretty-printed JSON line into `(indent_and_key_colon, value_part)` when it is a
+/// `"key": value` line so keys and values get distinct semantic colors (no pink numbers!).
+priv fn split_json_kv_line(line: str) -> Option<(str, str)> {
+    let colon_idx = try { line.find("\":")? } catch { std.NotFound { .. } => return .None }
+    let lb: [u8] = line
+    let split_at = colon_idx + 2u64
+    if split_at > lb.len() {
+        return .None
+    }
+    let lhs = std.text.from_utf8_slice(lb[0..split_at]) ?? ""
+    let rhs = std.text.from_utf8_slice(lb[split_at..lb.len()]) ?? ""
+    .Some((lhs, rhs))
+}
+
+priv fn json_value_color(val_part: str) -> u32 {
+    let t = val_part.trim()
+    if t.len() == 0u64 {
+        return HEX_MUTED
+    }
+    if t.starts_with("\"") || t.starts_with("str ") {
+        return HEX_STR
+    }
+    if t.starts_with("true") || t.starts_with("false") || t.starts_with("null") || t.starts_with("bool") {
+        return HEX_WARN
+    }
+    if t == "{" || t == "[" || t == "{}" || t == "[]" || t.starts_with("[{") || t.starts_with("{...") {
+        return HEX_MUTED
+    }
+    let tb: [u8] = t
+    let ch = tb[0]
+    if (ch >= 48u8 && ch <= 57u8) || ch == 45u8 || t.starts_with("int") || t.starts_with("float") {
+        return HEX_INFO
+    }
+    HEX_TEXT
+}
+
+priv fn load_shared_history(mut s: DesktopState) -> Vec<coagula.engine.HistoryEntry> needs { sql.Db } {
+    let res: Result<Vec<coagula.engine.HistoryEntry>, sql.Error> = try {
+        if !s.history_schema_ready {
+            coagula.engine.init_history_schema()?
+            s.history_schema_ready = true
+        }
+        Result.Ok(coagula.engine.list_history(50i64)?)
+    } catch {
+        e => Result.Err(e)
+    }
+    match res {
+        .Ok(rows) => rows
+        .Err(_) => []
+    }
+}
+
+priv fn record_ui_history(
+    mut s: DesktopState,
+    req: coagula.core.RequestSpec,
+    resp: coagula.core.ResponseData,
+    secrets: [str],
+) needs { sql.Db, std.sys.Clock } {
+    let res: Result<(), sql.Error> = try {
+        if !s.history_schema_ready {
+            coagula.engine.init_history_schema()?
+            s.history_schema_ready = true
+        }
+        coagula.engine.record_history_with_actor("ui", req, resp, secrets)?
+        Result.Ok(())
+    } catch {
+        e => Result.Err(e)
+    }
+    let _ = res
+}
+
+priv fn build_warnings(unset_os: [str], missing: [str]) -> str {
+    let parts: Vec<str> = []
+    if unset_os.len() > 0u64 {
+        parts.push("Unset OS env: ${join_str_list(unset_os)}")
+    }
+    if missing.len() > 0u64 {
+        parts.push("Unresolved vars: ${join_str_list(missing)}")
+    }
+    join_str_list(parts.view_of())
+}
+
+pub fn on_desktop(
+    mut s: DesktopState,
+    move msg: DesktopMsg,
+    mut _cmds: ui.Cmds<DesktopMsg>,
+) needs { http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, sql.Db } {
+    match move msg {
+        .SelectRequest { idx } => {
+            if idx < s.collection.requests.len() {
+                commit_active_to_slot(mut s)
+                load_slot_into_active(mut s, idx)
+                s.palette_open = false
+                s.method_picker_open = false
+                s.status_line = "Loaded ${s.active_req.method.as_str()} ${s.active_req.url}"
+            }
+        }
+        .SetSidebar { mode } => {
+            s.sidebar_mode = mode
+            if mode == .History {
+                s.history_entries = load_shared_history(mut s)
+            }
+        }
+        .RefreshHistory => {
+            s.history_entries = load_shared_history(mut s)
+            s.status_line = "Refreshed shared SQLite history (${s.history_entries.len()} entries)"
+        }
+        .LoadHistoryEntry { idx } => {
+            if idx < s.history_entries.len() {
+                let h = s.history_entries[idx]
+                commit_active_to_slot(mut s)
+                let m = coagula.core.HttpMethod.from_str(h.method) ?? .Get
+                s.active_req = coagula.core.RequestSpec.new(m, h.url)
+                s.active_req.name = "hist_${h.id}"
+                refresh_request_derived_cache(mut s)
+                refresh_dirty_cache(mut s)
+                s.status_line = "Loaded [${h.actor}] #${h.id} ${h.method} ${h.url} (status ${h.status})"
+            }
+        }
+        .UpdateFilter { text } => s.filter = text
+        .UpdateUrl { text } => {
+            s.active_req.url = text
+            refresh_request_derived_cache(mut s)
+            refresh_dirty_cache(mut s)
+        }
+        .UpdateBody { text } => {
+            s.active_req.body = text
+            s.cached_curl = coagula.core.to_curl(s.active_req)
+            refresh_dirty_cache(mut s)
+        }
+        .UpdateParamKey { text } => s.new_param_key = text
+        .UpdateParamVal { text } => s.new_param_val = text
+        .AddParam => {
+            let k = s.new_param_key.trim()
+            let val = s.new_param_val.trim()
+            if k.len() > 0u64 {
+                let params = parse_query_params(s.active_req.url)
+                params.push((k, val))
+                s.active_req.url = rebuild_url_with_params(s.active_req.url, params.view_of())
+                s.new_param_key = ""
+                s.new_param_val = ""
+                refresh_request_derived_cache(mut s)
+                refresh_dirty_cache(mut s)
+                s.status_line = "Added query param"
+            }
+        }
+        .RemoveParam { idx } => {
+            let params = parse_query_params(s.active_req.url)
+            if idx < params.len() {
+                let next: Vec<(str, str)> = []
+                for i in 0..params.len() {
+                    if i != idx {
+                        next.push((params[i].0.clone(), params[i].1.clone()))
+                    }
+                }
+                s.active_req.url = rebuild_url_with_params(s.active_req.url, next.view_of())
+                refresh_request_derived_cache(mut s)
+                refresh_dirty_cache(mut s)
+            }
+        }
+        .UpdateHeaderKey { text } => s.new_hdr_key = text
+        .UpdateHeaderVal { text } => s.new_hdr_val = text
+        .AddHeader => {
+            let k = s.new_hdr_key.trim()
+            let val = s.new_hdr_val.trim()
+            if k.len() > 0u64 {
+                s.active_req.add_header(k, val)
+                s.new_hdr_key = ""
+                s.new_hdr_val = ""
+                s.cached_curl = coagula.core.to_curl(s.active_req)
+                refresh_dirty_cache(mut s)
+                s.status_line = "Added header $k"
+            }
+        }
+        .ToggleHeader { idx } => {
+            if idx < s.active_req.headers.len() {
+                s.active_req.headers[idx].enabled = !s.active_req.headers[idx].enabled
+                s.cached_curl = coagula.core.to_curl(s.active_req)
+                refresh_dirty_cache(mut s)
+            }
+        }
+        .RemoveHeader { idx } => {
+            if idx < s.active_req.headers.len() {
+                let next: Vec<coagula.core.Header> = []
+                for i in 0..s.active_req.headers.len() {
+                    if i != idx {
+                        next.push(s.active_req.headers[i].clone())
+                    }
+                }
+                s.active_req.headers = next
+                s.cached_curl = coagula.core.to_curl(s.active_req)
+                refresh_dirty_cache(mut s)
+            }
+        }
+        .UpdateEnvKey { text } => s.new_env_key = text
+        .UpdateEnvVal { text } => s.new_env_val = text
+        .AddEnvVar => {
+            let k = s.new_env_key.trim()
+            let v = s.new_env_val.trim()
+            if k.len() > 0u64 {
+                if s.collection.envs.len() == 0u64 {
+                    s.collection.envs.push(coagula.core.Environment.new("default"))
+                    s.env_idx = 0u64
+                }
+                if s.env_idx < s.collection.envs.len() {
+                    if v.starts_with("env:") {
+                        let vb: [u8] = v
+                        let vn = (std.text.from_utf8_slice(vb[4..vb.len()]) ?? "").trim()
+                        s.collection.envs[s.env_idx].set_os_env(k, vn)
+                    } else if v.starts_with("secret:") {
+                        let vb: [u8] = v
+                        let raw = std.text.from_utf8_slice(vb[7..vb.len()]) ?? ""
+                        s.collection.envs[s.env_idx].set(k, raw, true)
+                    } else {
+                        s.collection.envs[s.env_idx].set(k, v, false)
+                    }
+                    s.new_env_key = ""
+                    s.new_env_val = ""
+                    refresh_request_derived_cache(mut s)
+                    s.status_line = "Updated environment variable $k"
+                }
+            }
+        }
+        .FormatBody => {
+            let pretty = try { std.json.format_pretty(s.active_req.body)? } catch {
+                std.json.Bad { .. } => {
+                    s.error_banner = "Request body is not valid JSON"
+                    return
+                }
+            }
+            s.active_req.body = pretty
+            s.cached_curl = coagula.core.to_curl(s.active_req)
+            refresh_dirty_cache(mut s)
+            s.error_banner = ""
+            s.status_line = "Formatted JSON request body"
+        }
+        .UpdateGqlQuery { text } => s.gql_query = text
+        .UpdateGqlVars { text } => s.gql_vars = text
+        .SendGraphQl => {
+            s.active_req.method = .Post
+            if s.active_req.header_value("content-type") is .None {
+                s.active_req.add_header("Content-Type", "application/json")
+            }
+            let body_built = try {
+                coagula.core.build_graphql_body(s.gql_query, s.gql_vars, "")?
+            } catch {
+                e => {
+                    s.error_banner = "Invalid GraphQL variables JSON: $e"
+                    s.status_line = "GraphQL variables invalid"
+                    return
+                }
+            }
+            s.active_req.body = body_built
+            let env = s.current_env()
+            let unset_os = coagula.core.hydrate_os_env(mut env)
+            let res = try {
+                coagula.engine.execute_with_env(s.active_req, env)?
+            } catch {
+                e => {
+                    s.error_banner = format_engine_error(e)
+                    s.status_line = "GraphQL request failed"
+                    return
+                }
+            }
+            record_ui_history(mut s, res.scrubbed_request, res.response, res.secrets_used.view_of())
+            let raw = res.response.body_text()
+            let pretty = try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw }
+            let shape = try {
+                coagula.core.extract_json_shape(res.response.body.view_of())?
+            } catch {
+                std.json.Bad { .. } => "(non-JSON payload)"
+            }
+            if res.response.status == 200u16 && coagula.core.detect_graphql_errors(res.response.body.view_of()) is .Some(gql_err) {
+                s.error_banner = "GraphQL errors: $gql_err"
+            } else {
+                s.error_banner = ""
+            }
+            s.warning_banner = build_warnings(unset_os.view_of(), res.missing_vars.view_of())
+            s.secrets_redacted = res.secrets_used.len()
+            s.status_line = "GraphQL ${res.response.status} ${res.response.status_text}  •  ${coagula.core.format_duration_ns(res.response.timing.total_ns)}  •  ${coagula.core.format_bytes(res.response.size_bytes)}"
+            s.last_pretty = pretty
+            s.last_shape = shape
+            s.last_response = .Some(res.response)
+            s.active_tab = .Body
+            s.show_all_lines = false
+            refresh_request_derived_cache(mut s)
+            refresh_response_line_caches(mut s)
+            refresh_dirty_cache(mut s)
+            commit_active_to_slot(mut s)
+        }
+        .UpdateDiffUrl { text } => s.diff_url = text
+        .UpdateDiffIgnore { text } => s.diff_ignore = text
+        .RunDiff => {
+            let env = s.current_env()
+            let _ = coagula.core.hydrate_os_env(mut env)
+            let left_res = coagula.core.resolve_request(s.active_req, env)
+            let right_spec = coagula.core.RequestSpec {
+                method: s.active_req.method,
+                url: s.diff_url.clone(),
+                headers: s.active_req.headers.clone(),
+                body: s.active_req.body.clone(),
+            }
+            let right_res = coagula.core.resolve_request(right_spec, env)
+            let ignores: Vec<str> = []
+            for p in s.diff_ignore.split(",") {
+                let t = p.trim()
+                if t.len() > 0u64 {
+                    ignores.push(t)
+                }
+            }
+            let d = try {
+                coagula.engine.diff_parallel_with_options(
+                    "primary",
+                    left_res.spec,
+                    "compare",
+                    right_res.spec,
+                    ignores.view_of(),
+                    0u64,
+                )?
+            } catch {
+                e => {
+                    s.error_banner = "Parallel diff failed: ${format_engine_error(e)}"
+                    s.status_line = "Diff failed"
+                    return
+                }
+            }
+            s.error_banner = ""
+            s.status_line = "Parallel Diff complete  •  +${d.added_lines} / -${d.deleted_lines} lines"
+            s.last_diff = .Some(d)
+            s.cached_diff_lines = build_diff_line_cache(s.last_diff)
+            s.active_tab = .Diff
+            commit_active_to_slot(mut s)
+        }
+        .UpdateBenchN { text } => s.bench_n_text = text
+        .UpdateBenchC { text } => s.bench_c_text = text
+        .RunBenchConfigured => {
+            let n = std.num.parse_u64(s.bench_n_text.trim()) ?? 100u64
+            let c = std.num.parse_u64(s.bench_c_text.trim()) ?? 16u64
+            let safe_n = if n == 0u64 { 1u64 } else if n > 100000u64 { 100000u64 } else { n }
+            let safe_c = if c == 0u64 { 1u64 } else if c > 256u64 { 256u64 } else { c }
+            let env = s.current_env()
+            let _ = coagula.core.hydrate_os_env(mut env)
+            let resolved = coagula.core.resolve_request(s.active_req, env)
+            let report = coagula.engine.run_bench(resolved.spec, safe_n, safe_c)
+            let rps_w = report.req_per_sec_x10 / 10u64
+            let rps_f = report.req_per_sec_x10 % 10u64
+            s.error_banner = ""
+            s.status_line = "BENCH ${safe_n}x (c=$safe_c)  •  $rps_w.$rps_f req/s  •  p50 ${coagula.core.format_duration_ns(report.p50_ns)}  •  p99 ${coagula.core.format_duration_ns(report.p99_ns)}"
+            s.last_bench = .Some(report)
+            s.active_tab = .Bench
+            commit_active_to_slot(mut s)
+        }
+        .UpdateCurlInput { text } => s.curl_input = text
+        .ImportCurl => {
+            let parsed = try { coagula.core.parse_curl(s.curl_input)? } catch {
+                e => {
+                    s.error_banner = "cURL import error: $e"
+                    return
+                }
+            }
+            s.active_req = parsed
+            s.active_req.name = "imported_curl"
+            sync_gql_from_request(mut s)
+            refresh_request_derived_cache(mut s)
+            refresh_dirty_cache(mut s)
+            s.curl_input = ""
+            s.error_banner = ""
+            s.req_tab = .Headers
+            s.status_line = "Imported cURL into active request"
+        }
+        .ToggleMethodPicker => s.method_picker_open = !s.method_picker_open
+        .PickMethod { method } => {
+            s.active_req.method = method
+            s.method_picker_open = false
+            s.cached_curl = coagula.core.to_curl(s.active_req)
+            refresh_dirty_cache(mut s)
+        }
+        .CycleMethod => {
+            s.active_req.method = next_http_method(s.active_req.method)
+            s.cached_curl = coagula.core.to_curl(s.active_req)
+            refresh_dirty_cache(mut s)
+        }
+        .NextEnv => {
+            if s.collection.envs.len() > 0u64 {
+                s.env_idx = (s.env_idx + 1u64) % s.collection.envs.len()
+                let env_n = s.collection.envs[s.env_idx].name
+                refresh_request_derived_cache(mut s)
+                s.error_banner = ""
+                s.status_line = "Switched environment to $env_n"
+            }
+        }
+        .SetReqTab { tab } => {
+            if s.req_tab == tab {
+                s.req_tab = .None
+            } else {
+                s.req_tab = tab
+            }
+        }
+        .SetTab { tab } => s.active_tab = tab
+        .UpdateExtractQuery { text } => s.extract_query = text
+        .RunExtract => {
+            if s.last_response is .Some(resp) {
+                if s.extract_query.trim().len() == 0u64 {
+                    s.extract_result = ""
+                    return
+                }
+                s.extract_result = try {
+                    coagula.core.extract_json_path(resp.body.view_of(), s.extract_query.trim())?
+                } catch {
+                    coagula.core.ExtractError.NotFound { path, available_keys } => {
+                        if available_keys.len() > 0u64 {
+                            "Not found: '$path' (available: ${join_str_list(available_keys.view_of())})"
+                        } else {
+                            "Not found: '$path'"
+                        }
+                    }
+                    coagula.core.ExtractError.BadJson { message } => "Bad JSON: $message"
+                    coagula.core.ExtractError.InvalidPath { path } => "Invalid path: '$path'"
+                }
+            }
+        }
+        .UpdateFindQuery { text } => {
+            s.cached_find_lower = coagula.core.ascii_lower(text.trim())
+            s.find_query = text
+        }
+        .ToggleShowAllLines => s.show_all_lines = !s.show_all_lines
+        .TogglePalette => {
+            s.palette_open = !s.palette_open
+            s.palette_query = ""
+        }
+        .UpdatePaletteQuery { text } => s.palette_query = text
+        .CloseOverlays => {
+            s.palette_open = false
+            s.method_picker_open = false
+        }
+        .SaveCollection => {
+            commit_active_to_slot(mut s)
+            let target = if s.collection_path.len() > 0u64 {
+                s.collection_path.clone()
+            } else {
+                "${s.collection.name}.coag.toml"
+            }
+            let serialized = coagula.core.serialize_collection_toml(s.collection)
+            let sb = std.bytes.of_str(serialized)
+            let ok = try {
+                std.sys.Fs.write(target, sb)?
+                true
+            } catch {
+                e => {
+                    s.error_banner = "Save failed ($target): $e"
+                    false
+                }
+            }
+            if ok {
+                s.collection_path = target.clone()
+                s.saved_requests = []
+                for r in s.collection.requests {
+                    s.saved_requests.push(r.clone())
+                }
+                refresh_dirty_cache(mut s)
+                s.error_banner = ""
+                s.status_line = "Saved collection to $target (env: secrets preserved safely)"
+            }
+        }
+        .NewRequest => {
+            commit_active_to_slot(mut s)
+            let n = s.collection.requests.len() + 1u64
+            let r = coagula.core.RequestSpec.new(.Get, "{{BASE_URL}}/get")
+            r.name = "request_$n"
+            s.collection.requests.push(r.clone())
+            s.snapshots.push(ResponseSnapshot {})
+            s.selected_idx = s.collection.requests.len() - 1u64
+            load_slot_into_active(mut s, s.selected_idx)
+            s.status_line = "Created request_$n"
+        }
+        .DuplicateRequest => {
+            commit_active_to_slot(mut s)
+            let copy = s.active_req.clone()
+            copy.name = "${copy.name}_copy"
+            s.collection.requests.push(copy)
+            s.snapshots.push(ResponseSnapshot {})
+            s.selected_idx = s.collection.requests.len() - 1u64
+            load_slot_into_active(mut s, s.selected_idx)
+            s.status_line = "Duplicated request as ${s.active_req.name}"
+        }
+        .DeleteRequest { idx } => {
+            if s.collection.requests.len() > 1u64 && idx < s.collection.requests.len() {
+                commit_active_to_slot(mut s)
+                let next_reqs: Vec<coagula.core.RequestSpec> = []
+                let next_snaps: Vec<ResponseSnapshot> = []
+                for i in 0..s.collection.requests.len() {
+                    if i != idx {
+                        next_reqs.push(s.collection.requests[i].clone())
+                        if i < s.snapshots.len() {
+                            next_snaps.push(s.snapshots[i].clone())
+                        }
+                    }
+                }
+                s.collection.requests = next_reqs
+                s.snapshots = next_snaps
+                let new_idx = if idx >= s.collection.requests.len() {
+                    s.collection.requests.len() - 1u64
+                } else {
+                    idx
+                }
+                load_slot_into_active(mut s, new_idx)
+                s.status_line = "Deleted request"
+            }
+        }
+        .Send => {
+            s.palette_open = false
+            s.method_picker_open = false
+            let env = s.current_env()
+            let unset_os = coagula.core.hydrate_os_env(mut env)
+            let res = try {
+                coagula.engine.execute_with_env(s.active_req, env)?
+            } catch {
+                e => {
+                    s.error_banner = format_engine_error(e)
+                    s.status_line = "Request failed"
+                    return
+                }
+            }
+            record_ui_history(mut s, res.scrubbed_request, res.response, res.secrets_used.view_of())
+            let raw = res.response.body_text()
+            let pretty = try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw }
+            let shape = try {
+                coagula.core.extract_json_shape(res.response.body.view_of())?
+            } catch {
+                std.json.Bad { .. } => "(non-JSON payload)"
+            }
+            if res.response.status == 200u16 && coagula.core.detect_graphql_errors(res.response.body.view_of()) is .Some(gql_err) {
+                s.error_banner = "GraphQL errors: $gql_err"
+            } else {
+                s.error_banner = ""
+            }
+            s.warning_banner = build_warnings(unset_os.view_of(), res.missing_vars.view_of())
+            s.secrets_redacted = res.secrets_used.len()
+            s.status_line = "${res.response.status} ${res.response.status_text}  •  ${coagula.core.format_duration_ns(res.response.timing.total_ns)}  •  ${coagula.core.format_bytes(res.response.size_bytes)}"
+            s.last_pretty = pretty
+            s.last_shape = shape
+            s.last_response = .Some(res.response)
+            s.extract_result = ""
+            s.show_all_lines = false
+            refresh_response_line_caches(mut s)
+            if s.active_tab == .Bench || s.active_tab == .Diff {
+                s.active_tab = .Body
+            }
+            commit_active_to_slot(mut s)
+        }
+        .Bench100 => {
+            s.palette_open = false
+            let env = s.current_env()
+            let _ = coagula.core.hydrate_os_env(mut env)
+            let resolved = coagula.core.resolve_request(s.active_req, env)
+            let report = coagula.engine.run_bench(resolved.spec, 100u64, 16u64)
+            let rps_w = report.req_per_sec_x10 / 10u64
+            let rps_f = report.req_per_sec_x10 % 10u64
+            s.error_banner = ""
+            s.status_line = "BENCH 100x (c=16)  •  $rps_w.$rps_f req/s  •  p50 ${coagula.core.format_duration_ns(report.p50_ns)}  •  p99 ${coagula.core.format_duration_ns(report.p99_ns)}"
+            s.last_bench = .Some(report)
+            s.active_tab = .Bench
+            commit_active_to_slot(mut s)
+        }
+    }
+}
+
+pub fn draw_desktop(s: DesktopState, mut v: ui.View<DesktopMsg>) {
+    // Global keyboard shortcuts (Ctrl+Enter, Ctrl+S, Ctrl+K, Ctrl+1..6, Esc)
+    v.key(.Enter, ui.Mods { ctrl: true }, .Send)
+    v.key(.Char { ch: 115u32 }, ui.Mods { ctrl: true }, .SaveCollection)
+    v.key(.Char { ch: 107u32 }, ui.Mods { ctrl: true }, .TogglePalette)
+    v.key(.Escape, ui.Mods {}, .CloseOverlays)
+    v.key(.Char { ch: 49u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Body })
+    v.key(.Char { ch: 50u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Shape })
+    v.key(.Char { ch: 51u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Headers })
+    v.key(.Char { ch: 52u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Diff })
+    v.key(.Char { ch: 53u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Bench })
+    v.key(.Char { ch: 54u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Curl })
+
+    let rss_str = if std.perf.rss_bytes() is .Some(b) {
+        coagula.core.format_bytes(b)
+    } else {
+        "n/a"
+    }
+    let env_name = if s.collection.envs.len() > 0u64 && s.env_idx < s.collection.envs.len() {
+        s.collection.envs[s.env_idx].name
+    } else {
+        "default"
+    }
+    let any_dirty = s.cached_any_dirty
+
+    // Properly scaled typography via ui.Font.sized(...) (never raw Font { scale: 1.0 })
+    let f_brand = ui.Font.sized(13.0, ui.FACE_BOLD)
+    let f_section = ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+    let f_ui = ui.Font.sized(12.5, ui.FACE_REGULAR)
+    let f_ui_med = ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    let f_ui_sm = ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    let f_ui_xs = ui.Font.sized(11.0, ui.FACE_REGULAR)
+    let f_mono = ui.Font.sized(12.5, ui.FACE_MONO)
+    let f_mono_sm = ui.Font.sized(11.5, ui.FACE_MONO)
+    let f_mono_xs = ui.Font.sized(10.5, ui.FACE_MONO)
+    let f_kpi = ui.Font.sized(18.0, ui.FACE_BOLD)
+
+    // Core surface styles — flush hairline architecture
+    let st_root = v.style(ui.Style.plain().with_bg(col(HEX_VOID)))
+    let st_topbar = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_SURFACE))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_pad_xy(16.0, 9.0),
+    )
+    let st_statusbar = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_SURFACE))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_pad_xy(14.0, 5.0),
+    )
+    let st_sidebar = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_SURFACE))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_pad_all(12.0),
+    )
+    let st_workspace = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_VOID))
+            .with_pad_all(14.0),
+    )
+    let st_composer = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_SURFACE))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_radius(8.0)
+            .with_pad_all(12.0),
+    )
+    let st_well = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_WELL))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_radius(8.0)
+            .with_pad_all(12.0),
+    )
+    let st_card = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_ELEVATED))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_radius(6.0)
+            .with_pad_all(12.0),
+    )
+
+    // Typography styles
+    let st_brand_txt = v.style(ui.Style.plain().with_color(col(HEX_TEXT)).with_font(f_brand))
+    let st_brand_box = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_CRIMSON))
+            .with_radius(5.0)
+            .with_pad_xy(10.0, 4.0),
+    )
+    let st_pill = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_ELEVATED))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_radius(5.0)
+            .with_pad_xy(9.0, 4.0),
+    )
+    let st_ok_pill = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_OK_SOFT))
+            .with_border(1.0, col(HEX_OK))
+            .with_radius(5.0)
+            .with_pad_xy(9.0, 4.0),
+    )
+    let st_section = v.style(ui.Style.plain().with_color(col(HEX_CRIMSON_TEXT)).with_font(f_section))
+    let st_text = v.style(ui.Style.plain().with_color(col(HEX_TEXT)).with_font(f_ui))
+    let st_dim = v.style(ui.Style.plain().with_color(col(HEX_TEXT_DIM)).with_font(f_ui_sm))
+    let st_muted = v.style(ui.Style.plain().with_color(col(HEX_MUTED)).with_font(f_ui_xs))
+    let st_mono = v.style(ui.Style.plain().with_color(col(HEX_TEXT)).with_font(f_mono))
+    let st_mono_sm = v.style(ui.Style.plain().with_color(col(HEX_TEXT)).with_font(f_mono_sm))
+    let st_mono_xs = v.style(ui.Style.plain().with_color(col(HEX_TEXT_DIM)).with_font(f_mono_xs))
+    let st_mono_muted = v.style(ui.Style.plain().with_color(col(HEX_MUTED)).with_font(f_mono_sm))
+    let st_mono_crimson = v.style(ui.Style.plain().with_color(col(HEX_CRIMSON_TEXT)).with_font(f_mono_sm))
+    let st_mono_ok = v.style(ui.Style.plain().with_color(col(HEX_STR)).with_font(f_mono_sm))
+    let st_mono_info = v.style(ui.Style.plain().with_color(col(HEX_INFO)).with_font(f_mono_sm))
+    let st_mono_warn = v.style(ui.Style.plain().with_color(col(HEX_WARN)).with_font(f_mono_sm))
+    let st_kpi_red = v.style(ui.Style.plain().with_color(col(HEX_CRIMSON_HOVER)).with_font(f_kpi))
+    let st_kpi_val = v.style(ui.Style.plain().with_color(col(HEX_TEXT)).with_font(f_kpi))
+    let st_kpi_ok = v.style(ui.Style.plain().with_color(col(HEX_OK)).with_font(f_kpi))
+
+    // Interactive buttons with GPU hover states
+    let st_btn = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_ELEVATED))
+            .with_hover_bg(col(HEX_HOVER))
+            .with_color(col(HEX_TEXT))
+            .with_border(1.0, col(HEX_BORDER))
+            .with_radius(6.0)
+            .with_pad_xy(11.0, 6.0)
+            .with_font(f_ui_sm),
+    )
+    let st_btn_sm = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_ELEVATED))
+            .with_hover_bg(col(HEX_HOVER))
+            .with_color(col(HEX_TEXT_DIM))
+            .with_border(1.0, col(HEX_BORDER))
+            .with_radius(5.0)
+            .with_pad_xy(9.0, 4.0)
+            .with_font(f_ui_xs),
+    )
+    let st_btn_crimson = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_CRIMSON_SOFT))
+            .with_hover_bg(col(0x3A101Eu32))
+            .with_color(col(HEX_CRIMSON_TEXT))
+            .with_border(1.0, col(HEX_CRIMSON))
+            .with_radius(6.0)
+            .with_pad_xy(11.0, 6.0)
+            .with_font(f_ui_sm),
+    )
+    let st_send = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_CRIMSON))
+            .with_hover_bg(col(HEX_CRIMSON_HOVER))
+            .with_color(col(HEX_TEXT))
+            .with_radius(6.0)
+            .with_pad_xy(18.0, 7.0)
+            .with_font(f_ui_med),
+    )
+    let st_tab_on = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_CRIMSON))
+            .with_color(col(HEX_TEXT))
+            .with_radius(5.0)
+            .with_pad_xy(11.0, 5.0)
+            .with_font(f_ui_sm),
+    )
+    let st_tab_off = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_SURFACE))
+            .with_hover_bg(col(HEX_ELEVATED))
+            .with_color(col(HEX_TEXT_DIM))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_radius(5.0)
+            .with_pad_xy(11.0, 5.0)
+            .with_font(f_ui_sm),
+    )
+    let st_subtab_on = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_CRIMSON_SOFT))
+            .with_color(col(HEX_CRIMSON_TEXT))
+            .with_border(1.0, col(HEX_CRIMSON))
+            .with_radius(5.0)
+            .with_pad_xy(10.0, 4.0)
+            .with_font(f_ui_xs),
+    )
+    let st_subtab_off = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_WELL))
+            .with_hover_bg(col(HEX_ELEVATED))
+            .with_color(col(HEX_MUTED))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_radius(5.0)
+            .with_pad_xy(10.0, 4.0)
+            .with_font(f_ui_xs),
+    )
+
+    let st_field = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_WELL))
+            .with_color(col(HEX_TEXT))
+            .with_border(1.0, col(HEX_BORDER))
+            .with_hover_border(col(HEX_CRIMSON))
+            .with_radius(6.0)
+            .with_pad_xy(10.0, 7.0)
+            .with_font(f_mono),
+    )
+    let st_field_sm = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_WELL))
+            .with_color(col(HEX_TEXT))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_hover_border(col(HEX_BORDER))
+            .with_radius(5.0)
+            .with_pad_xy(9.0, 6.0)
+            .with_font(f_mono_sm),
+    )
+    let st_req_sel = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_CRIMSON_SOFT))
+            .with_color(col(HEX_TEXT))
+            .with_border(1.0, col(HEX_CRIMSON))
+            .with_radius(6.0)
+            .with_pad_xy(10.0, 7.0)
+            .with_font(f_ui_sm),
+    )
+    let st_req_idle = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_SURFACE))
+            .with_hover_bg(col(HEX_ELEVATED))
+            .with_color(col(HEX_TEXT_DIM))
+            .with_border(1.0, col(HEX_HAIRLINE))
+            .with_radius(6.0)
+            .with_pad_xy(10.0, 7.0)
+            .with_font(f_ui_sm),
+    )
+
+    let st_err_box = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_ERR_SOFT))
+            .with_border(1.0, col(HEX_ERR))
+            .with_radius(6.0)
+            .with_pad_xy(12.0, 7.0),
+    )
+    let st_err_txt = v.style(ui.Style.plain().with_color(col(HEX_CRIMSON_TEXT)).with_font(f_mono_sm))
+    let st_warn_box = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_WARN_SOFT))
+            .with_border(1.0, col(HEX_WARN))
+            .with_radius(6.0)
+            .with_pad_xy(12.0, 6.0),
+    )
+    let st_zebra_a = v.style(ui.Style.plain().with_bg(col(HEX_WELL)).with_pad_xy(8.0, 5.0))
+    let st_zebra_b = v.style(ui.Style.plain().with_bg(col(HEX_SURFACE)).with_pad_xy(8.0, 5.0))
+    let st_bar_track = v.style(ui.Style.plain().with_bg(col(HEX_ELEVATED)).with_radius(4.0))
+    let st_bar_fill = v.style(ui.Style.plain().with_bg(col(HEX_CRIMSON)).with_radius(4.0))
+    let st_bar_overflow = v.style(ui.Style.plain().with_bg(col(HEX_WARN)).with_radius(4.0))
+    let st_palette_backdrop = v.style(
+        ui.Style.plain()
+            .with_bg(ui.Color.from_rgb(0x040406u32, 0.78))
+            .with_pad_all(64.0),
+    )
+    let st_palette_modal = v.style(
+        ui.Style.plain()
+            .with_bg(col(HEX_SURFACE))
+            .with_border(1.0, col(HEX_CRIMSON))
+            .with_radius(10.0)
+            .with_pad_all(16.0),
+    )
+
+    v.stack("root_stack", ui.Box { w: .Fill, h: .Fill, style: st_root }) { mut v =>
+        v.col("app", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            // 1. CLEAN TOP CHROME BAR
+            v.row("topbar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_topbar }) { mut v =>
+                v.row("brand_pill", ui.Box { w: .Hug, h: .Hug, style: st_brand_box }) { mut v =>
+                    v.text("brand_txt", "COAGULA", st_brand_txt)
+                }
+                v.text("col_name", s.collection.name, st_text)
+                if s.collection_path.len() > 0u64 {
+                    v.text("col_path", s.collection_path, st_muted)
+                }
+                v.row("top_sp", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+                v.button_styled("env_btn", "ENV: $env_name", st_btn, .NextEnv)
+                v.button_styled(
+                    "save_btn",
+                    if any_dirty { "Save •" } else { "Saved" },
+                    if any_dirty { st_btn_crimson } else { st_btn },
+                    .SaveCollection,
+                )
+                v.button_styled("cmdk_btn", "Ctrl+K", st_btn_sm, .TogglePalette)
+            }
+
+            // 2. FLUSH MAIN WORKSPACE SPLIT
+            v.row("body_split", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                // LEFT SIDEBAR (Collections | History | Env)
+                v.col("sidebar", ui.Box { w: .Fixed { pt: 268.0 }, h: .Fill, gap: 10.0, style: st_sidebar }) { mut v =>
+                    v.row("sb_modes", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                        v.button_styled(
+                            "sb_col",
+                            "Requests",
+                            if s.sidebar_mode == .Collections { st_subtab_on } else { st_subtab_off },
+                            .SetSidebar { mode: .Collections },
+                        )
+                        v.button_styled(
+                            "sb_hist",
+                            "History",
+                            if s.sidebar_mode == .History { st_subtab_on } else { st_subtab_off },
+                            .SetSidebar { mode: .History },
+                        )
+                        v.button_styled(
+                            "sb_env",
+                            "Env",
+                            if s.sidebar_mode == .Env { st_subtab_on } else { st_subtab_off },
+                            .SetSidebar { mode: .Env },
+                        )
+                    }
+
+                    match s.sidebar_mode {
+                        .Collections => {
+                            v.row("sb_hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                v.text("sb_t", "ENDPOINTS (${s.collection.requests.len()})", st_section)
+                                v.row("sb_sp", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+                                v.button_styled("dup_req", "Dup", st_btn_sm, .DuplicateRequest)
+                                v.button_styled("new_req", "+ New", st_btn_sm, .NewRequest)
+                            }
+                            v.field(
+                                "filter",
+                                "Filter requests...",
+                                s.filter,
+                                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(f_ui_sm), style: st_field_sm },
+                                { move txt => DesktopMsg.UpdateFilter { text: txt } },
+                            )
+                            v.scroll("req_list", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }) { mut v =>
+                                for i in 0..s.collection.requests.len() {
+                                    let req = if i == s.selected_idx { s.active_req } else { s.collection.requests[i] }
+                                    let label = "${req.name} ${req.url}"
+                                    let show = fuzzy_matches(s.filter, label)
+                                    if show {
+                                        let is_sel = i == s.selected_idx
+                                        let is_dirty = i < s.cached_dirty_flags.len() && s.cached_dirty_flags[i]
+                                        let dirty_mark = if is_dirty { " •" } else { "" }
+                                        let row_st = if is_sel { st_req_sel } else { st_req_idle }
+                                        let m_st = v.style(
+                                            ui.Style.plain()
+                                                .with_color(col(method_hex(req.method)))
+                                                .with_font(f_mono_xs),
+                                        )
+                                        v.row("r_wrap_$i", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                            v.text_box("rm_$i", method_short(req.method), .Fixed { pt: 40.0 }, .Hug, m_st)
+                                            v.button_box(
+                                                "r_$i",
+                                                "${req.name}$dirty_mark",
+                                                .Fill,
+                                                .Hug,
+                                                row_st,
+                                                .SelectRequest { idx: i },
+                                            )
+                                            if s.collection.requests.len() > 1u64 {
+                                                v.button_styled("rdel_$i", "×", st_btn_sm, .DeleteRequest { idx: i })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .History => {
+                            v.row("hist_hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                v.text("hist_t", "SHARED SQLITE BUS", st_section)
+                                v.row("h_sp", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+                                v.button_styled("h_ref", "Refresh", st_btn_sm, .RefreshHistory)
+                            }
+                            v.scroll("hist_list", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }) { mut v =>
+                                if s.history_entries.len() == 0u64 {
+                                    v.text_box("h_empty", "No shared history yet. Run requests in UI, CLI (--save-history), or MCP.", .Fill, .Hug, st_muted)
+                                } else {
+                                    for i in 0..s.history_entries.len() {
+                                        let h = s.history_entries[i]
+                                        let st_col = status_hex(h.status.to_u16())
+                                        let h_st = v.style(ui.Style.plain().with_color(col(st_col)).with_font(f_mono_xs))
+                                        v.col("hcol_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: st_card }) { mut v =>
+                                            v.row("htop_$i", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                                v.text("hst_$i", "${h.status}", h_st)
+                                                v.text("hm_$i", "${h.method} [${h.actor}]", st_mono_xs)
+                                                v.row("hsp_$i", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+                                                v.button_styled("hld_$i", "Load", st_btn_sm, .LoadHistoryEntry { idx: i })
+                                            }
+                                            v.text_box("hu_$i", h.url, .Fill, .Hug, st_muted)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .Env => {
+                            v.text("env_hdr", "ENV: $env_name", st_section)
+                            v.scroll("env_list", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }) { mut v =>
+                                let cur_env = s.current_env()
+                                for i in 0..cur_env.vars.len() {
+                                    let ev = cur_env.vars[i]
+                                    let disp = match ev.source {
+                                        .OsEnv { var_name } => "env:$var_name (OS)"
+                                        .Literal => if ev.secret { "•••••••• (secret)" } else { ev.value.clone() }
+                                    }
+                                    v.col("ev_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: st_card }) { mut v =>
+                                        v.text_box("evk_$i", ev.key, .Fill, .Hug, st_mono_crimson)
+                                        v.text_box("evv_$i", disp, .Fill, .Hug, st_mono_xs)
+                                    }
+                                }
+                            }
+                            v.field(
+                                "ek",
+                                "VAR_NAME",
+                                s.new_env_key,
+                                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                { move txt => DesktopMsg.UpdateEnvKey { text: txt } },
+                            )
+                            v.field(
+                                "ev",
+                                "value or env:OS_VAR",
+                                s.new_env_val,
+                                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                { move txt => DesktopMsg.UpdateEnvVal { text: txt } },
+                            )
+                            v.button_styled("e_add", "+ Set Variable", st_btn, .AddEnvVar)
+                        }
+                    }
+                }
+
+                // RIGHT WORKSPACE
+                v.col("workspace", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: st_workspace }) { mut v =>
+                    // REQUEST COMPOSER CARD
+                    v.col("composer", ui.Box { w: .Fill, h: .Hug, gap: 9.0, style: st_composer }) { mut v =>
+                        let m_btn_st = v.style(
+                            ui.Style.plain()
+                                .with_bg(col(HEX_ELEVATED))
+                                .with_hover_bg(col(HEX_HOVER))
+                                .with_color(col(method_hex(s.active_req.method)))
+                                .with_border(1.0, col(method_hex(s.active_req.method)))
+                                .with_radius(6.0)
+                                .with_pad_xy(12.0, 7.0)
+                                .with_font(f_mono),
+                        )
+
+                        // URL + Action bar (clean, no adjacent destructive Bench 100x footgun!)
+                        v.row("url_bar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.button_styled("method_btn", "${s.active_req.method.as_str()} ▾", m_btn_st, .ToggleMethodPicker)
+                            v.field(
+                                "url",
+                                "https://api.example.com/v1/resource",
+                                s.active_req.url,
+                                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, font: .Some(f_mono), style: st_field },
+                                { move txt => DesktopMsg.UpdateUrl { text: txt } },
+                            )
+                            v.button_styled("send_btn", "Send", st_send, .Send)
+                            v.button_styled(
+                                "bench_open_btn",
+                                "Bench",
+                                if s.req_tab == .Bench { st_btn_crimson } else { st_btn },
+                                .SetReqTab { tab: .Bench },
+                            )
+                        }
+
+                        // Inline 1-click Method Picker Strip
+                        if s.method_picker_open {
+                            v.row("mpick", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                v.text("mp_lbl", "Method:", st_muted)
+                                v.button_styled("mp_get", "GET", st_btn_sm, .PickMethod { method: .Get })
+                                v.button_styled("mp_post", "POST", st_btn_sm, .PickMethod { method: .Post })
+                                v.button_styled("mp_put", "PUT", st_btn_sm, .PickMethod { method: .Put })
+                                v.button_styled("mp_patch", "PATCH", st_btn_sm, .PickMethod { method: .Patch })
+                                v.button_styled("mp_del", "DELETE", st_btn_sm, .PickMethod { method: .Delete })
+                                v.button_styled("mp_head", "HEAD", st_btn_sm, .PickMethod { method: .Head })
+                                v.button_styled("mp_opt", "OPTIONS", st_btn_sm, .PickMethod { method: .Options })
+                            }
+                        }
+
+                        // Resolved URL preview (precomputed on URL/env mutation — zero per-frame resolve!)
+                        if s.cached_url_preview.len() > 0u64 {
+                            v.text_box("url_prev", "→ ${s.cached_url_preview}", .Fill, .Hug, st_mono_xs)
+                        }
+
+                        // Sub-tabs (precomputed query params — zero per-frame URL parsing!)
+                        let qparams = s.cached_qparams.view_of()
+                        v.row("req_tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.button_styled(
+                                "rt_prm",
+                                "Params (${qparams.len()})",
+                                if s.req_tab == .Params { st_subtab_on } else { st_subtab_off },
+                                .SetReqTab { tab: .Params },
+                            )
+                            v.button_styled(
+                                "rt_hdr",
+                                "Headers (${s.active_req.headers.len()})",
+                                if s.req_tab == .Headers { st_subtab_on } else { st_subtab_off },
+                                .SetReqTab { tab: .Headers },
+                            )
+                            v.button_styled(
+                                "rt_body",
+                                "Body",
+                                if s.req_tab == .Body { st_subtab_on } else { st_subtab_off },
+                                .SetReqTab { tab: .Body },
+                            )
+                            v.button_styled(
+                                "rt_gql",
+                                "GraphQL",
+                                if s.req_tab == .GraphQl { st_subtab_on } else { st_subtab_off },
+                                .SetReqTab { tab: .GraphQl },
+                            )
+                            v.button_styled(
+                                "rt_diff",
+                                "Diff",
+                                if s.req_tab == .Diff { st_subtab_on } else { st_subtab_off },
+                                .SetReqTab { tab: .Diff },
+                            )
+                            v.button_styled(
+                                "rt_bench",
+                                "Load Bench",
+                                if s.req_tab == .Bench { st_subtab_on } else { st_subtab_off },
+                                .SetReqTab { tab: .Bench },
+                            )
+                            v.button_styled(
+                                "rt_curl",
+                                "Import cURL",
+                                if s.req_tab == .ImportCurl { st_subtab_on } else { st_subtab_off },
+                                .SetReqTab { tab: .ImportCurl },
+                            )
+                            v.row("rt_sp", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+                            if s.active_req.description.len() > 0u64 {
+                                v.text("req_desc", s.active_req.description, st_muted)
+                            }
+                        }
+
+                        match s.req_tab {
+                            .None => ()
+                            .Params => {
+                                for i in 0..qparams.len() {
+                                    v.row("qp_$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                        v.text_box("qpk_$i", qparams[i].0, .Fixed { pt: 180.0 }, .Hug, st_mono_crimson)
+                                        v.text_box("qpv_$i", qparams[i].1, .Fill, .Hug, st_mono_sm)
+                                        v.button_styled("qpd_$i", "×", st_btn_sm, .RemoveParam { idx: i })
+                                    }
+                                }
+                                v.row("add_qp", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                    v.field(
+                                        "qp_k",
+                                        "Query param key",
+                                        s.new_param_key,
+                                        ui.FieldSpec { w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 32.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateParamKey { text: txt } },
+                                    )
+                                    v.field(
+                                        "qp_v",
+                                        "Value",
+                                        s.new_param_val,
+                                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateParamVal { text: txt } },
+                                    )
+                                    v.button_styled("qp_add", "+ Add", st_btn_sm, .AddParam)
+                                }
+                            }
+                            .Headers => {
+                                for i in 0..s.active_req.headers.len() {
+                                    let h = s.active_req.headers[i]
+                                    let chk = if h.enabled { "✓" } else { "○" }
+                                    let val_st = if h.enabled { st_mono_sm } else { st_mono_muted }
+                                    v.row("rh_$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                        v.button_styled("rht_$i", chk, st_btn_sm, .ToggleHeader { idx: i })
+                                        v.text_box("rhk_$i", h.name, .Fixed { pt: 170.0 }, .Hug, if h.enabled { st_mono_crimson } else { st_mono_muted })
+                                        v.text_box("rhv_$i", h.value, .Fill, .Hug, val_st)
+                                        v.button_styled("rhd_$i", "×", st_btn_sm, .RemoveHeader { idx: i })
+                                    }
+                                }
+                                v.row("add_hdr_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                    v.field(
+                                        "hdr_k",
+                                        "Header name",
+                                        s.new_hdr_key,
+                                        ui.FieldSpec { w: .Fixed { pt: 196.0 }, h: .Fixed { pt: 32.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateHeaderKey { text: txt } },
+                                    )
+                                    v.field(
+                                        "hdr_v",
+                                        "Value (supports {{VAR}})",
+                                        s.new_hdr_val,
+                                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateHeaderVal { text: txt } },
+                                    )
+                                    v.button_styled("hdr_add", "+ Add", st_btn_sm, .AddHeader)
+                                }
+                            }
+                            .Body => {
+                                v.row("body_edit_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                    v.field(
+                                        "body",
+                                        "{\"key\": \"value\"}",
+                                        s.active_req.body,
+                                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 40.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateBody { text: txt } },
+                                    )
+                                    v.button_styled("fmt_json", "Format JSON", st_btn_sm, .FormatBody)
+                                }
+                            }
+                            .GraphQl => {
+                                v.row("gql_q_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                    v.field(
+                                        "gql_q",
+                                        "GraphQL query...",
+                                        s.gql_query,
+                                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateGqlQuery { text: txt } },
+                                    )
+                                    v.button_styled("gql_send", "Run GraphQL", st_send, .SendGraphQl)
+                                }
+                                v.row("gql_v_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                    v.text("gql_vl", "Variables", st_muted)
+                                    v.field(
+                                        "gql_v",
+                                        "{\"first\": 5}",
+                                        s.gql_vars,
+                                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateGqlVars { text: txt } },
+                                    )
+                                }
+                            }
+                            .Diff => {
+                                v.row("diff_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                    v.text("diff_lbl", "Compare", st_muted)
+                                    v.field(
+                                        "diff_url",
+                                        "https://staging.example.com/v2/...",
+                                        s.diff_url,
+                                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateDiffUrl { text: txt } },
+                                    )
+                                    v.field(
+                                        "diff_ign",
+                                        "Ignore keys (csv)",
+                                        s.diff_ignore,
+                                        ui.FieldSpec { w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 34.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateDiffIgnore { text: txt } },
+                                    )
+                                    v.button_styled("run_diff", "Diff Parallel", st_btn_crimson, .RunDiff)
+                                }
+                            }
+                            .Bench => {
+                                v.row("bench_cfg_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                                    v.text("bn_lbl", "Requests (N)", st_muted)
+                                    v.field(
+                                        "bn_in",
+                                        "100",
+                                        s.bench_n_text,
+                                        ui.FieldSpec { w: .Fixed { pt: 90.0 }, h: .Fixed { pt: 32.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateBenchN { text: txt } },
+                                    )
+                                    v.text("bc_lbl", "Concurrency (C)", st_muted)
+                                    v.field(
+                                        "bc_in",
+                                        "16",
+                                        s.bench_c_text,
+                                        ui.FieldSpec { w: .Fixed { pt: 76.0 }, h: .Fixed { pt: 32.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateBenchC { text: txt } },
+                                    )
+                                    v.row("b_sp", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+                                    v.button_styled("run_bench_go", "Run Load Test", st_btn_crimson, .RunBenchConfigured)
+                                }
+                            }
+                            .ImportCurl => {
+                                v.row("curl_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                    v.field(
+                                        "curl_in",
+                                        "Paste curl -X POST https://... -H '...' -d '...'",
+                                        s.curl_input,
+                                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                        { move txt => DesktopMsg.UpdateCurlInput { text: txt } },
+                                    )
+                                    v.button_styled("do_import", "Import", st_send, .ImportCurl)
+                                }
+                            }
+                        }
+                    }
+
+                    // WARNING / ERROR BANNERS
+                    if s.warning_banner.len() > 0u64 {
+                        v.row("warn_banner", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_warn_box }) { mut v =>
+                            v.text("warn_tag", "WARN", st_mono_warn)
+                            v.text_box("warn_msg", s.warning_banner, .Fill, .Hug, st_mono_warn)
+                        }
+                    }
+                    if s.error_banner.len() > 0u64 {
+                        v.row("err_banner", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_err_box }) { mut v =>
+                            v.text("err_tag", "ERROR", st_section)
+                            v.text_box("err_msg", s.error_banner, .Fill, .Hug, st_err_txt)
+                        }
+                    }
+
+                    // RESPONSE TAB BAR + TELEMETRY PILLS
+                    v.row("resp_bar", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.button_styled("t_body", "Body", if s.active_tab == .Body { st_tab_on } else { st_tab_off }, .SetTab { tab: .Body })
+                        v.button_styled("t_shape", "Shape", if s.active_tab == .Shape { st_tab_on } else { st_tab_off }, .SetTab { tab: .Shape })
+                        v.button_styled("t_hdr", "Headers", if s.active_tab == .Headers { st_tab_on } else { st_tab_off }, .SetTab { tab: .Headers })
+                        v.button_styled("t_diff", "Diff", if s.active_tab == .Diff { st_tab_on } else { st_tab_off }, .SetTab { tab: .Diff })
+                        v.button_styled("t_bench", "Bench", if s.active_tab == .Bench { st_tab_on } else { st_tab_off }, .SetTab { tab: .Bench })
+                        v.button_styled("t_curl", "cURL", if s.active_tab == .Curl { st_tab_on } else { st_tab_off }, .SetTab { tab: .Curl })
+
+                        v.row("rtab_sp", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+
+                        if s.last_response is .Some(resp) {
+                            let st_badge_bg = v.style(
+                                ui.Style.plain()
+                                    .with_bg(col(status_bg_hex(resp.status)))
+                                    .with_border(1.0, col(status_hex(resp.status)))
+                                    .with_radius(5.0)
+                                    .with_pad_xy(9.0, 4.0),
+                            )
+                            let st_badge_txt = v.style(
+                                ui.Style.plain()
+                                    .with_color(col(status_hex(resp.status)))
+                                    .with_font(f_mono_sm),
+                            )
+                            v.row("stat_code_box", ui.Box { w: .Hug, h: .Hug, style: st_badge_bg }) { mut v =>
+                                v.text("stat_code", "${resp.status} ${resp.status_text}", st_badge_txt)
+                            }
+                            v.row("stat_time_box", ui.Box { w: .Hug, h: .Hug, style: st_pill }) { mut v =>
+                                v.text("stat_time", coagula.core.format_duration_ns(resp.timing.total_ns), st_mono_sm)
+                            }
+                            v.row("stat_size_box", ui.Box { w: .Hug, h: .Hug, style: st_pill }) { mut v =>
+                                v.text("stat_size", coagula.core.format_bytes(resp.size_bytes), st_mono_muted)
+                            }
+                        }
+                        if s.secrets_redacted > 0u64 {
+                            v.row("sec_pill_box", ui.Box { w: .Hug, h: .Hug, style: st_ok_pill }) { mut v =>
+                                v.text("sec_pill", "${s.secrets_redacted} Redacted", st_mono_ok)
+                            }
+                        }
+                    }
+
+                    // INLINE JSON EXTRACT + FIND TOOLBAR (on Body tab when response exists)
+                    if s.active_tab == .Body && s.last_response is .Some(_) {
+                        v.row("insp_tools", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            v.field(
+                                "ext_in",
+                                "Extract path (e.g. data.items[*].name)",
+                                s.extract_query,
+                                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                { move txt => DesktopMsg.UpdateExtractQuery { text: txt } },
+                            )
+                            v.button_styled("ext_go", "Extract", st_btn_sm, .RunExtract)
+                            v.field(
+                                "find_in",
+                                "Filter lines...",
+                                s.find_query,
+                                ui.FieldSpec { w: .Fixed { pt: 190.0 }, h: .Fixed { pt: 30.0 }, font: .Some(f_mono_sm), style: st_field_sm },
+                                { move txt => DesktopMsg.UpdateFindQuery { text: txt } },
+                            )
+                        }
+                        if s.extract_result.len() > 0u64 {
+                            v.row("ext_res_box", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: st_card }) { mut v =>
+                                v.text("ext_tag", "EXTRACT", st_section)
+                                v.text_box("ext_val", s.extract_result, .Fill, .Hug, st_mono_ok)
+                            }
+                        }
+                    }
+
+                    // RESPONSE / DIFF / BENCH INSPECTOR WELL
+                    v.scroll("inspector", ui.Box { w: .Fill, h: .Fill, gap: 3.0, style: st_well }) { mut v =>
+                        match s.active_tab {
+                            .Body => {
+                                if s.cached_pretty_lines.len() > 0u64 {
+                                    let total_lines = s.cached_pretty_lines.len()
+                                    let lim = if s.show_all_lines || total_lines <= 250u64 { total_lines } else { 250u64 }
+                                    let find_low = s.cached_find_lower
+                                    let has_find = find_low.len() > 0u64
+                                    for i in 0..lim {
+                                        let cl = s.cached_pretty_lines[i]
+                                        if has_find && !coagula.core.ascii_contains_ignore_case(cl.raw, find_low) {
+                                            continue
+                                        }
+                                        let vst = if cl.val_color == HEX_STR {
+                                            st_mono_ok
+                                        } else if cl.val_color == HEX_INFO {
+                                            st_mono_info
+                                        } else if cl.val_color == HEX_WARN {
+                                            st_mono_warn
+                                        } else if cl.val_color == HEX_MUTED {
+                                            st_mono_muted
+                                        } else {
+                                            st_mono_sm
+                                        }
+                                        v.row("bl_row_$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                                            v.text_box("bln_$i", cl.line_num, .Fixed { pt: 38.0 }, .Hug, st_mono_muted)
+                                            if cl.is_kv {
+                                                v.text("blk_$i", cl.key_part, st_mono_crimson)
+                                                v.text_box("blv_$i", cl.val_part, .Fill, .Hug, vst)
+                                            } else {
+                                                v.text_box("blt_$i", cl.raw, .Fill, .Hug, vst)
+                                            }
+                                        }
+                                    }
+                                    if total_lines > 250u64 {
+                                        v.row("trunc_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_card }) { mut v =>
+                                            v.text(
+                                                "trunc_txt",
+                                                if s.show_all_lines {
+                                                    "Showing all $total_lines lines"
+                                                } else {
+                                                    "Showing 250 of $total_lines lines"
+                                                },
+                                                st_muted,
+                                            )
+                                            v.button_styled(
+                                                "trunc_btn",
+                                                if s.show_all_lines { "Collapse to 250" } else { "Load All ($total_lines lines)" },
+                                                st_btn_sm,
+                                                .ToggleShowAllLines,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    v.col("empty_card", ui.Box { w: .Fill, h: .Hug, gap: 7.0, style: st_card }) { mut v =>
+                                        v.text_box("e_t", "COAGULA WORKBENCH READY", .Fill, .Hug, st_section)
+                                        v.text_box("e_1", "Ctrl+Enter / Send  —  Execute request with pre-truncation redaction & zero-DOM schema.", .Fill, .Hug, st_dim)
+                                        v.text_box("e_2", "Ctrl+S / Save      —  Persist edits cleanly to .coag.toml (preserving env:VAR secrets).", .Fill, .Hug, st_dim)
+                                        v.text_box("e_3", "Ctrl+K             —  Open fuzzy command palette for instant navigation.", .Fill, .Hug, st_dim)
+                                    }
+                                }
+                            }
+                            .Shape => {
+                                if s.cached_shape_lines.len() > 0u64 {
+                                    v.text_box("sh_hdr", "ZERO-DOM AGENT SCHEMA (multi-element array sampling)", .Fill, .Hug, st_section)
+                                    for i in 0..s.cached_shape_lines.len() {
+                                        let cl = s.cached_shape_lines[i]
+                                        if cl.is_kv {
+                                            let vst = if cl.val_color == HEX_STR { st_mono_ok } else if cl.val_color == HEX_INFO { st_mono_info } else if cl.val_color == HEX_WARN { st_mono_warn } else { st_mono_sm }
+                                            v.row("slr_$i", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                                                v.text("slk_$i", cl.key_part, st_mono_crimson)
+                                                v.text_box("slv_$i", cl.val_part, .Fill, .Hug, vst)
+                                            }
+                                        } else {
+                                            v.text_box("sl_$i", cl.raw, .Fill, .Hug, st_mono_muted)
+                                        }
+                                    }
+                                } else {
+                                    v.text_box("empty_shape", "Send a JSON request to extract its token-efficient zero-DOM schema.", .Fill, .Hug, st_dim)
+                                }
+                            }
+                            .Headers => {
+                                if s.last_response is .Some(resp) {
+                                    for i in 0..resp.headers.len() {
+                                        let h = resp.headers[i]
+                                        let row_st = if (i % 2u64) == 0u64 { st_zebra_a } else { st_zebra_b }
+                                        v.row("hl_$i", ui.Box { w: .Fill, h: .Hug, gap: 16.0, style: row_st }) { mut v =>
+                                            v.text_box("hk_$i", h.name, .Fixed { pt: 220.0 }, .Hug, st_mono_crimson)
+                                            v.text_box("hv_$i", h.value, .Fill, .Hug, st_mono_sm)
+                                        }
+                                    }
+                                } else {
+                                    v.text_box("empty_hdr", "No response headers yet. Press Ctrl+Enter or click Send.", .Fill, .Hug, st_dim)
+                                }
+                            }
+                            .Diff => {
+                                if s.last_diff is .Some(d) {
+                                    v.text_box(
+                                        "diff_hdr",
+                                        "PRIMARY (${d.left_status}, ${coagula.core.format_duration_ns(d.left_total_ns)})  vs  COMPARE (${d.right_status}, ${coagula.core.format_duration_ns(d.right_total_ns)})   +${d.added_lines} / -${d.deleted_lines}",
+                                        .Fill,
+                                        .Hug,
+                                        st_section,
+                                    )
+                                    if !d.body_changed {
+                                        v.text_box("diff_same", "Responses are structurally identical.", .Fill, .Hug, st_mono_ok)
+                                    } else {
+                                        for i in 0..s.cached_diff_lines.len() {
+                                            let dl = s.cached_diff_lines[i]
+                                            let dst = if dl.color_kind == 1u8 {
+                                                st_mono_ok
+                                            } else if dl.color_kind == 2u8 {
+                                                st_mono_crimson
+                                            } else if dl.color_kind == 3u8 {
+                                                st_mono_info
+                                            } else {
+                                                st_mono_muted
+                                            }
+                                            v.text_box("dl_$i", dl.raw, .Fill, .Hug, dst)
+                                        }
+                                    }
+                                } else {
+                                    v.text_box("empty_diff", "Open the 'Diff' composer tab above, enter a comparison URL, and click Diff Parallel.", .Fill, .Hug, st_dim)
+                                }
+                            }
+                            .Bench => {
+                                if s.last_bench is .Some(report) {
+                                    let rps_w = report.req_per_sec_x10 / 10u64
+                                    let rps_f = report.req_per_sec_x10 % 10u64
+
+                                    v.row("kpi_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                                        v.col("k_rps", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st_card }) { mut v =>
+                                            v.text("kl_rps", "COMPLETED REQ/S", st_muted)
+                                            v.text("kv_rps", "$rps_w.$rps_f req/s", st_kpi_red)
+                                        }
+                                        v.col("k_p50", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st_card }) { mut v =>
+                                            v.text("kl_p50", "P50 / MEAN", st_muted)
+                                            v.text("kv_p50", coagula.core.format_duration_ns(report.p50_ns), st_kpi_val)
+                                        }
+                                        v.col("k_p99", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st_card }) { mut v =>
+                                            v.text("kl_p99", "P99 TAIL", st_muted)
+                                            v.text("kv_p99", coagula.core.format_duration_ns(report.p99_ns), st_kpi_red)
+                                        }
+                                        v.col("k_ok", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st_card }) { mut v =>
+                                            v.text("kl_ok", "2XX / TOTAL", st_muted)
+                                            v.text("kv_ok", "${report.http_2xx} / ${report.total_requests}", st_kpi_ok)
+                                        }
+                                    }
+
+                                    v.text_box(
+                                        "b_sub",
+                                        "min ${coagula.core.format_duration_ns(report.min_ns)}  •  mean ${coagula.core.format_duration_ns(report.mean_ns)}  •  p90 ${coagula.core.format_duration_ns(report.p90_ns)}  •  p95 ${coagula.core.format_duration_ns(report.p95_ns)}  •  max ${coagula.core.format_duration_ns(report.max_ns)}  •  err ${report.failed}  •  429 ${report.rate_limited_429}",
+                                        .Fill,
+                                        .Hug,
+                                        st_muted,
+                                    )
+
+                                    let max_c: u64 = 1u64
+                                    for b in report.buckets {
+                                        if b.count > max_c { max_c = b.count }
+                                    }
+                                    if report.overflow_count > max_c { max_c = report.overflow_count }
+                                    for i in 0..report.buckets.len() {
+                                        let b = report.buckets[i]
+                                        let bar_w = ((b.count * 460u64) / max_c).to_f32()
+                                        let safe_w = if bar_w < 6.0 && b.count > 0u64 { 6.0 } else { bar_w }
+                                        v.row("hb_$i", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 10.0, align: .Center }) { mut v =>
+                                            v.text_box("hlb_$i", "<= ${coagula.core.format_duration_ns(b.upper_ns)}", .Fixed { pt: 110.0 }, .Hug, st_mono_muted)
+                                            v.row("ht_$i", ui.Box { w: .Fixed { pt: 460.0 }, h: .Fixed { pt: 13.0 }, style: st_bar_track }) { mut v =>
+                                                if b.count > 0u64 {
+                                                    v.row("hf_$i", ui.Box { w: .Fixed { pt: safe_w }, h: .Fill, style: st_bar_fill }) { mut _v => () }
+                                                }
+                                            }
+                                            v.text_box("hc_$i", "${b.count}", .Fixed { pt: 64.0 }, .Hug, st_mono_sm)
+                                        }
+                                    }
+                                    if report.overflow_count > 0u64 {
+                                        let ov_w = ((report.overflow_count * 460u64) / max_c).to_f32()
+                                        let safe_ov = if ov_w < 6.0 { 6.0 } else { ov_w }
+                                        v.row("hb_ov", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 10.0, align: .Center }) { mut v =>
+                                            v.text_box("hlb_ov", ">  ${coagula.core.format_duration_ns(report.histogram_capped_at_ns)}", .Fixed { pt: 110.0 }, .Hug, st_mono_warn)
+                                            v.row("ht_ov", ui.Box { w: .Fixed { pt: 460.0 }, h: .Fixed { pt: 13.0 }, style: st_bar_track }) { mut v =>
+                                                v.row("hf_ov", ui.Box { w: .Fixed { pt: safe_ov }, h: .Fill, style: st_bar_overflow }) { mut _v => () }
+                                            }
+                                            v.text_box("hc_ov", "${report.overflow_count} tail", .Fixed { pt: 80.0 }, .Hug, st_mono_warn)
+                                        }
+                                    }
+                                } else {
+                                    v.text_box("empty_bench", "Click Bench above to configure N and C and run a persistent-worker Blood load test.", .Fill, .Hug, st_dim)
+                                }
+                            }
+                            .Curl => {
+                                v.text_box("curl_hdr", "GENERATED cURL COMMAND (single-quote escaped)", .Fill, .Hug, st_section)
+                                v.text_box("curl_txt", s.cached_curl, .Fill, .Hug, st_mono)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. SLIM BOTTOM STATUS & RUNTIME TELEMETRY BAR (26pt)
+            let st_status_txt = if s.error_banner.len() > 0u64 {
+                st_mono_crimson
+            } else if s.last_response is .Some(resp) {
+                v.style(ui.Style.plain().with_color(col(status_hex(resp.status))).with_font(f_mono_xs))
+            } else {
+                st_mono_xs
+            }
+            v.row("status_bar", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: st_statusbar }) { mut v =>
+                v.text_box("status_txt", s.status_line, .Fill, .Hug, st_status_txt)
+                v.text("tel_rss", "RSS $rss_str", st_mono_xs)
+                v.text("tel_ver", "BLOOD v0.0.23", st_muted)
+            }
+        }
+
+        // CTRL+K FUZZY COMMAND PALETTE OVERLAY
+        if s.palette_open {
+            v.col("pal_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, style: st_palette_backdrop }) { mut v =>
+                v.col("pal_box", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, gap: 8.0, style: st_palette_modal }) { mut v =>
+                    v.row("pal_hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("pal_t", "COMMAND PALETTE", st_section)
+                        v.row("pal_sp", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+                        v.button_styled("pal_close", "Esc", st_btn_sm, .CloseOverlays)
+                    }
+                    v.field(
+                        "pal_in",
+                        "Jump to endpoint or action...",
+                        s.palette_query,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, font: .Some(f_mono), style: st_field },
+                        { move txt => DesktopMsg.UpdatePaletteQuery { text: txt } },
+                    )
+                    v.row("pal_acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                        v.button_styled("pa_send", "Send (Ctrl+Enter)", st_btn_crimson, .Send)
+                        v.button_styled("pa_save", "Save (Ctrl+S)", st_btn, .SaveCollection)
+                        v.button_styled("pa_env", "Next Env", st_btn, .NextEnv)
+                        v.button_styled("pa_new", "New Request", st_btn, .NewRequest)
+                    }
+                    for i in 0..s.collection.requests.len() {
+                        let r = s.collection.requests[i]
+                        let hay = "${r.method.as_str()} ${r.name} ${r.url}"
+                        if fuzzy_matches(s.palette_query, hay) {
+                            v.button_box(
+                                "pr_$i",
+                                "${method_short(r.method)}  ${r.name}  —  ${r.url}",
+                                .Fill,
+                                .Hug,
+                                st_req_idle,
+                                .SelectRequest { idx: i },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Launches the Obsidian & Arterial Crimson native GPU Desktop Workbench with file persistence
+/// and shared WAL SQLite history integration.
+pub fn launch_desktop_with_path(
+    move col: coagula.core.Collection,
+    collection_path: str,
+    history_db: str = "coagula-history.db",
+) -> u8 needs { ui.WindowHost, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, sql.Db } {
+    let state = DesktopState.from_collection_with_path(move col, collection_path, history_db)
+    ui.app.run(
+        "COAGULA — Blood API Workbench",
+        1320.0,
+        840.0,
+        move state,
+        { s, mut v => draw_desktop(s, mut v) },
+        { mut s, move msg, mut cmds => on_desktop(mut s, move msg, mut cmds) },
+    )
+}
+
+/// Launches the native GPU Desktop Workbench with default paths.
+pub fn launch_desktop(
+    move col: coagula.core.Collection,
+) -> u8 needs { ui.WindowHost, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, sql.Db } {
+    launch_desktop_with_path(move col, "", "coagula-history.db")
+}
+
+test "desktop workbench state handles per-request persistence, params, extract, diff, and bench" {
+    let cfg = http.ClientStubConfig.empty()
+    let r1 = http.StubRoute.text(.Get, .Exact { path: "/v1/users" }, 200u16, "{\"ok\":true,\"users\":[{\"id\":1,\"name\":\"Ada\"}]}")
+    let r2 = http.StubRoute.text(.Get, .Exact { path: "/v2/users" }, 200u16, "{\"ok\":true,\"users\":[{\"id\":1,\"name\":\"Grace\"}]}")
+    let cfg = cfg.with_route(move r1)
+    let cfg = cfg.with_route(move r2)
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(cfg), sql.sqlite.Memory } {
+        let col = coagula.core.Collection { name: "desktop-test" }
+        let req1 = coagula.core.RequestSpec.new(.Get, "http://local/v1/users")
+        req1.name = "users"
+        col.requests.push(req1)
+        let req2 = coagula.core.RequestSpec.new(.Get, "http://local/v2/users")
+        req2.name = "users_v2"
+        col.requests.push(req2)
+
+        let s = DesktopState.from_collection_with_path(move col, "", "")
+        let cmds = ui.Cmds<DesktopMsg>.new()
+
+        on_desktop(mut s, .UpdateHeaderKey { text: "X-Test" }, mut cmds)
+        on_desktop(mut s, .UpdateHeaderVal { text: "1" }, mut cmds)
+        on_desktop(mut s, .AddHeader, mut cmds)
+        assert s.active_req.headers.len() == 1u64
+        assert is_request_dirty(s, 0u64)
+        assert s.cached_any_dirty
+        assert s.cached_curl.contains("X-Test: 1")
+
+        on_desktop(mut s, .Send, mut cmds)
+        assert s.last_pretty.contains("Ada")
+        assert s.last_shape.contains("len=1")
+        assert s.cached_pretty_lines.len() > 0u64
+        assert s.cached_shape_lines.len() > 0u64
+
+        // Extract inline path on response
+        on_desktop(mut s, .UpdateExtractQuery { text: "users[0].name" }, mut cmds)
+        on_desktop(mut s, .RunExtract, mut cmds)
+        assert s.extract_result == "\"Ada\""
+
+        // Switch to req 2 and back to req 1: edits and response snapshot are preserved!
+        on_desktop(mut s, .SelectRequest { idx: 1u64 }, mut cmds)
+        assert s.last_pretty.len() == 0u64
+        on_desktop(mut s, .SelectRequest { idx: 0u64 }, mut cmds)
+        assert s.active_req.headers.len() == 1u64
+        assert s.last_pretty.contains("Ada")
+
+        on_desktop(mut s, .UpdateDiffUrl { text: "http://local/v2/users" }, mut cmds)
+        on_desktop(mut s, .RunDiff, mut cmds)
+        assert s.last_diff is .Some(_)
+        assert s.active_tab == .Diff
+
+        on_desktop(mut s, .Bench100, mut cmds)
+        assert s.last_bench is .Some(_)
+        assert s.active_tab == .Bench
+
+        let v = ui.View.new<DesktopMsg>(512u64, 1320.0, 840.0)
+        draw_desktop(s, mut v)
+        assert v.node_count() > 20u64
+    }
+}

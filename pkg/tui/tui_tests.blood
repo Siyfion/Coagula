@@ -1,0 +1,50 @@
+namespace coagula.tui
+
+priv fn demo_collection() -> coagula.core.Collection {
+    let col = coagula.core.Collection { name: "demo", base_url: "http://local" }
+    let env = coagula.core.Environment.new("local")
+    env.set("HOST", "http://local", false)
+    env.set("TOKEN", "sk_test_hidden", true)
+    col.envs.push(env)
+
+    let r1 = coagula.core.RequestSpec.new(.Get, "{{HOST}}/v1/users")
+    r1.name = "list_users"
+    r1.add_header("Authorization", "Bearer {{TOKEN}}")
+    col.requests.push(r1)
+
+    let r2 = coagula.core.RequestSpec.new(.Post, "{{HOST}}/v1/orders")
+    r2.name = "create_order"
+    r2.body = "{\"sku\":\"blood-01\",\"qty\":1}"
+    col.requests.push(r2)
+    col
+}
+
+priv fn tui_stub() -> http.ClientStubConfig {
+    let cfg = http.ClientStubConfig.empty()
+    let r = http.StubRoute.text(.Get, .Exact { path: "/v1/users" }, 200u16, "{\"ok\":true,\"users\":[{\"id\":1,\"name\":\"Ada\"}]}")
+    cfg.with_route(move r)
+}
+
+test "tui workbench renders obsidian-crimson layout and executes send & bench" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(tui_stub()) } {
+        let state = WorkbenchState.from_collection(demo_collection())
+        let app = tui.TestApp.new<WorkbenchMsg>(120u16, 36u16)
+        let _ = app.rt.render(0u64) { mut v => draw_workbench(mut state, mut v) }
+        assert app.contains("COAGULA")
+        assert app.contains("list_users")
+        assert app.contains("SEND")
+
+        let _ = apply_msg(mut state, .SendRequest)
+        let _ = app.rt.render(1u64) { mut v => draw_workbench(mut state, mut v) }
+        assert app.contains("Ada")
+        assert app.contains("SECRETS REDACTED")
+
+        let _ = apply_msg(mut state, .SetTab { tab: .Shape })
+        let _ = app.rt.render(2u64) { mut v => draw_workbench(mut state, mut v) }
+        assert app.contains("len=1")
+
+        let _ = apply_msg(mut state, .RunBench)
+        let _ = app.rt.render(3u64) { mut v => draw_workbench(mut state, mut v) }
+        assert app.contains("COAGULA BENCH")
+    }
+}

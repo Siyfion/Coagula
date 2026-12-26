@@ -1,0 +1,3 @@
+namespace coagula.tui
+
+pub const TUI_NAME: str = "coagula.tui"

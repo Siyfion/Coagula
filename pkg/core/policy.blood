@@ -1,0 +1,425 @@
+namespace coagula.core
+
+@derive(Eq, Show, std.Json)
+pub struct SecretRule {
+    pub env_var: str,
+    pub allowed_hosts: Vec<str> = [],
+}
+
+/// Security egress and workspace containment policy enforced for MCP servers
+/// and policy-governed CLI runs (`coagula-policy.toml`).
+@derive(Eq, Show, std.Json)
+pub struct EgressPolicy {
+    pub allow_private_ips: bool = false,
+    pub block_cloud_metadata: bool = true,
+    pub allowed_hosts: Vec<str> = [],
+    pub denied_hosts: Vec<str> = [],
+    pub allowed_methods: Vec<str> = [],
+    pub workspace_roots: Vec<str> = [],
+    pub secret_rules: Vec<SecretRule> = [],
+    pub max_bench_requests: u64 = 1000u64,
+    pub max_bench_concurrency: u64 = 32u64,
+}
+
+/// Safe default for untrusted / AI-driven MCP sessions:
+/// blocks localhost, RFC1918/private IPs, cloud IMDS metadata endpoints,
+/// and caps load tests at 1,000 requests / 32 concurrency.
+pub fn EgressPolicy.mcp_default() -> EgressPolicy {
+    EgressPolicy {}
+}
+
+/// Permissive local developer policy (allows localhost/private IPs, still blocks cloud IMDS).
+pub fn EgressPolicy.local_dev() -> EgressPolicy {
+    EgressPolicy {
+        allow_private_ips: true,
+        block_cloud_metadata: true,
+        max_bench_requests: 1000000u64,
+        max_bench_concurrency: 1024u64,
+    }
+}
+
+@derive(Eq, Show)
+pub enum PolicyError {
+    InvalidUrl { url: str, reason: str },
+    CloudMetadataBlocked { host: str },
+    PrivateIpDenied { host: str },
+    BlockedHost { host: str, reason: str },
+    MethodDenied { method: str },
+    SecretExfiltrationBlocked { env_var: str, host: str },
+    PathOutsideWorkspace { path: str },
+    BenchCapExceeded { field: str, requested: u64, limit: u64 },
+    InvalidPolicy { message: str },
+}
+
+/// Extracts and normalizes the lowercase hostname from an HTTP(S) URL.
+/// Rejects non-HTTP(S) schemes and malformed authorities.
+pub fn extract_url_host(url: str) -> str fails { PolicyError } {
+    let lower = ascii_lower(url)
+    let after_scheme_idx: u64 = if lower.starts_with("https://") {
+        8u64
+    } else if lower.starts_with("http://") {
+        7u64
+    } else {
+        fail .InvalidUrl { url: url.clone(), reason: "only http:// and https:// URLs are allowed" }
+    }
+
+    let b: [u8] = lower
+    let end = after_scheme_idx
+    while end < b.len() && b[end] != 47u8 && b[end] != 63u8 && b[end] != 35u8 {
+        end += 1u64
+    }
+    if end <= after_scheme_idx {
+        fail .InvalidUrl { url: url.clone(), reason: "missing host" }
+    }
+
+    // Strip optional userinfo@
+    let host_start = after_scheme_idx
+    let scan = after_scheme_idx
+    while scan < end {
+        if b[scan] == 64u8 {
+            host_start = scan + 1u64
+        }
+        scan += 1u64
+    }
+    if host_start >= end {
+        fail .InvalidUrl { url: url.clone(), reason: "empty host after userinfo" }
+    }
+
+    // Bracketed IPv6 literal [::1]:8080
+    if b[host_start] == 91u8 {
+        let close = host_start + 1u64
+        while close < end && b[close] != 93u8 {
+            close += 1u64
+        }
+        if close >= end {
+            fail .InvalidUrl { url: url.clone(), reason: "unclosed IPv6 host bracket" }
+        }
+        return std.text.from_utf8_slice(b[host_start + 1u64..close]) ?? ""
+    }
+
+    // Strip :port
+    let host_end = host_start
+    while host_end < end && b[host_end] != 58u8 {
+        host_end += 1u64
+    }
+    // Strip trailing dot (FQDN form)
+    while host_end > host_start && b[host_end - 1u64] == 46u8 {
+        host_end -= 1u64
+    }
+    if host_end <= host_start {
+        fail .InvalidUrl { url: url.clone(), reason: "empty host" }
+    }
+    std.text.from_utf8_slice(b[host_start..host_end]) ?? ""
+}
+
+priv fn parse_ipv4(host: str) -> Option<(u8, u8, u8, u8)> {
+    let parts = host.split(".")
+    if parts.len() != 4u64 {
+        return .None
+    }
+    let o0 = try { std.num.parse_u64(parts[0])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    let o1 = try { std.num.parse_u64(parts[1])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    let o2 = try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    let o3 = try { std.num.parse_u64(parts[3])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if o0 > 255u64 || o1 > 255u64 || o2 > 255u64 || o3 > 255u64 {
+        return .None
+    }
+    .Some((o0.to_u8(), o1.to_u8(), o2.to_u8(), o3.to_u8()))
+}
+
+priv fn is_obfuscated_numeric_host(host: str) -> bool {
+    // Reject single-integer IPs (2130706433), hex (0x7f000001), or octal dotted forms (0177.0.0.1)
+    if host.starts_with("0x") {
+        return true
+    }
+    let b: [u8] = host
+    if b.len() == 0u64 {
+        return false
+    }
+    let all_digits = for i in 0..b.len() {
+        if b[i] < 48u8 || b[i] > 57u8 {
+            break false
+        }
+    } else {
+        true
+    }
+    if all_digits {
+        return true
+    }
+    let parts = host.split(".")
+    if parts.len() >= 2u64 && parts.len() <= 4u64 {
+        let numeric_parts = true
+        let has_leading_zero = false
+        for p in parts {
+            let pb: [u8] = p
+            if pb.len() == 0u64 {
+                numeric_parts = false
+                break
+            }
+            if pb.len() > 1u64 && pb[0] == 48u8 {
+                has_leading_zero = true
+            }
+            for i in 0..pb.len() {
+                if pb[i] < 48u8 || pb[i] > 57u8 {
+                    numeric_parts = false
+                    break
+                }
+            }
+        }
+        if numeric_parts && (parts.len() != 4u64 || has_leading_zero) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns true if `host` points to a known cloud instance metadata service (AWS/GCP/Azure/ECS).
+pub fn is_cloud_metadata_host(host: str) -> bool {
+    let h = ascii_lower(host)
+    h == "169.254.169.254"
+        || h == "169.254.170.2"
+        || h == "metadata.google.internal"
+        || h == "metadata.goog"
+        || h == "metadata"
+        || h == "fd00:ec2::254"
+        || h == "::ffff:169.254.169.254"
+        || h == "::ffff:a9fe:a9fe"
+}
+
+/// Returns true if `host` is a loopback, RFC1918, link-local, CGNAT, or obfuscated numeric IP.
+pub fn is_private_or_local_host(host: str) -> bool {
+    let h = ascii_lower(host)
+    if h == "localhost" || h.ends_with(".localhost") || h == "local" || h.ends_with(".local") || h.ends_with(".internal") {
+        return true
+    }
+    if h == "::1" || h == "::" || h == "0:0:0:0:0:0:0:1" || h.starts_with("fe80:") || h.starts_with("fc") || h.starts_with("fd") || h.starts_with("::ffff:127.") || h.starts_with("::ffff:10.") || h.starts_with("::ffff:192.168.") || h.starts_with("::ffff:169.254.") {
+        return true
+    }
+    if is_obfuscated_numeric_host(h) {
+        return true
+    }
+    if parse_ipv4(h) is .Some(ip) {
+        let a = ip.0
+        let b = ip.1
+        if a == 0u8 || a == 10u8 || a == 127u8 {
+            return true
+        }
+        if a == 169u8 && b == 254u8 {
+            return true
+        }
+        if a == 172u8 && b >= 16u8 && b <= 31u8 {
+            return true
+        }
+        if a == 192u8 && b == 168u8 {
+            return true
+        }
+        if a == 100u8 && b >= 64u8 && b <= 127u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Matches a hostname against an exact host or `*.suffix` wildcard pattern.
+pub fn host_matches_pattern(host: str, pattern: str) -> bool {
+    let h = ascii_lower(host)
+    let p = ascii_lower(pattern)
+    if p == "*" {
+        return true
+    }
+    if p.starts_with("*.") {
+        let pb: [u8] = p
+        let suffix = std.text.from_utf8_slice(pb[1..pb.len()]) ?? ""
+        let bare = std.text.from_utf8_slice(pb[2..pb.len()]) ?? ""
+        return h.ends_with(suffix) || h == bare
+    }
+    h == p
+}
+
+/// Validates a target URL against egress, SSRF, cloud IMDS, and allowlist/denylist rules.
+pub fn check_policy_url(policy: EgressPolicy, url: str) -> str fails { PolicyError } {
+    let host = extract_url_host(url)?
+    if policy.block_cloud_metadata && is_cloud_metadata_host(host) {
+        fail .CloudMetadataBlocked { host }
+    }
+    if !policy.allow_private_ips && is_private_or_local_host(host) {
+        fail .PrivateIpDenied { host }
+    }
+    for denied in policy.denied_hosts {
+        if host_matches_pattern(host, denied) {
+            fail .BlockedHost { host, reason: "host matches denied_hosts rule '$denied'" }
+        }
+    }
+    if policy.allowed_hosts.len() > 0u64 {
+        let matched = for allowed in policy.allowed_hosts {
+            if host_matches_pattern(host, allowed) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !matched {
+            fail .BlockedHost { host, reason: "host is not in allowed_hosts" }
+        }
+    }
+    host
+}
+
+/// Validates method, URL, and domain-bound secret rules before sending a request.
+pub fn check_policy_request(
+    policy: EgressPolicy,
+    spec: RequestSpec,
+    used_env_vars: [str],
+) fails { PolicyError } {
+    if policy.allowed_methods.len() > 0u64 {
+        let m = ascii_upper(spec.method.as_str())
+        let allowed = for am in policy.allowed_methods {
+            if ascii_upper(am) == m {
+                break true
+            }
+        } else {
+            false
+        }
+        if !allowed {
+            fail .MethodDenied { method: m }
+        }
+    }
+    let host = check_policy_url(policy, spec.url)?
+    for var_name in used_env_vars {
+        for rule in policy.secret_rules {
+            if rule.env_var == var_name && rule.allowed_hosts.len() > 0u64 {
+                let ok = for pat in rule.allowed_hosts {
+                    if host_matches_pattern(host, pat) {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !ok {
+                    fail .SecretExfiltrationBlocked { env_var: var_name.clone(), host }
+                }
+            }
+        }
+    }
+}
+
+priv fn normalize_slash_path(p: str) -> str {
+    let b: [u8] = p
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for i in 0..b.len() {
+        let ch = if b[i] == 92u8 { 47u8 } else { b[i] }
+        out.push_byte(ch)
+    }
+    ascii_lower(out.to_str() ?? "")
+}
+
+/// Ensures a collection or workflow file path stays inside configured `workspace_roots`
+/// and rejects `..` traversal components.
+pub fn check_policy_path(policy: EgressPolicy, path: str) fails { PolicyError } {
+    let norm = normalize_slash_path(path)
+    for seg in norm.split("/") {
+        if seg == ".." {
+            fail .PathOutsideWorkspace { path: path.clone() }
+        }
+    }
+    if policy.workspace_roots.len() == 0u64 {
+        return
+    }
+    // Reject absolute paths unless they fall under an explicitly configured root.
+    let is_abs = norm.starts_with("/") || (norm.len() >= 2u64 && norm.contains(":/"))
+    if !is_abs {
+        // Relative paths without ".." remain within the active workspace root.
+        return
+    }
+    for root in policy.workspace_roots {
+        let r = normalize_slash_path(root)
+        let prefix = if r.ends_with("/") { r.clone() } else { "$r/" }
+        if norm == r || norm.starts_with(prefix) {
+            return
+        }
+    }
+    fail .PathOutsideWorkspace { path: path.clone() }
+}
+
+/// Validates load-test request and concurrency ceilings against the active policy.
+pub fn check_policy_bench(policy: EgressPolicy, requests: u64, concurrency: u64) fails { PolicyError } {
+    if requests > policy.max_bench_requests {
+        fail .BenchCapExceeded {
+            field: "requests",
+            requested: requests,
+            limit: policy.max_bench_requests,
+        }
+    }
+    if concurrency > policy.max_bench_concurrency {
+        fail .BenchCapExceeded {
+            field: "concurrency",
+            requested: concurrency,
+            limit: policy.max_bench_concurrency,
+        }
+    }
+}
+
+priv fn toml_str_list(v: toml.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Array { items } {
+        for item in items {
+            if item is .Str { v: s } {
+                out.push(s.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Parses a `coagula-policy.toml` security manifest.
+pub fn parse_policy_toml(src: str) -> EgressPolicy fails { PolicyError } {
+    let doc = try { toml.parse(src)? } catch {
+        e => fail .InvalidPolicy { message: "$e" }
+    }
+    let pol = EgressPolicy.mcp_default()
+    if doc.get_table("egress") is .Some(eg_val) {
+        if eg_val is .Table { entries } {
+            for e in entries {
+                if e.key == "allow_private_ips" {
+                    if e.value is .Bool { v } { pol.allow_private_ips = v }
+                } else if e.key == "block_cloud_metadata" {
+                    if e.value is .Bool { v } { pol.block_cloud_metadata = v }
+                } else if e.key == "allowed_hosts" {
+                    pol.allowed_hosts = toml_str_list(e.value)
+                } else if e.key == "denied_hosts" {
+                    pol.denied_hosts = toml_str_list(e.value)
+                } else if e.key == "allowed_methods" {
+                    pol.allowed_methods = toml_str_list(e.value)
+                } else if e.key == "workspace_roots" {
+                    pol.workspace_roots = toml_str_list(e.value)
+                }
+            }
+        }
+    }
+    if doc.get_table("bench") is .Some(b_val) {
+        if b_val is .Table { entries } {
+            for e in entries {
+                if e.key == "max_requests" {
+                    if e.value is .Int { v } {
+                        if v > 0i64 { pol.max_bench_requests = v.to_u64() }
+                    }
+                } else if e.key == "max_concurrency" {
+                    if e.value is .Int { v } {
+                        if v > 0i64 { pol.max_bench_concurrency = v.to_u64() }
+                    }
+                }
+            }
+        }
+    }
+    if doc.get_table("secrets") is .Some(s_val) {
+        if s_val is .Table { entries } {
+            for e in entries {
+                pol.secret_rules.push(SecretRule {
+                    env_var: e.key.clone(),
+                    allowed_hosts: toml_str_list(e.value),
+                })
+            }
+        }
+    }
+    pol
+}

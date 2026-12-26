@@ -1,0 +1,149 @@
+namespace coagula.engine
+
+@derive(Eq, Show, std.Json)
+pub struct CachedResponseMeta {
+    pub response_id: str,
+    pub status: u16,
+    pub url: str,
+    pub size_bytes: u64,
+    pub is_binary: bool,
+}
+
+priv struct CachedEntry {
+    pub id: str,
+    pub response: coagula.core.ResponseData,
+}
+
+/// Bounded in-memory LRU cache of pre-scrubbed HTTP responses so AI agents can
+/// inspect, search, slice, or batch-extract fields offline (`coagula_inspect`)
+/// without paying repeated network round-trips or mutating APIs twice.
+pub struct ResponseCache {
+    priv entries: Vec<CachedEntry> = [],
+    priv next_seq: u64 = 1u64,
+    priv max_entries: u64 = 16u64,
+    priv max_total_bytes: u64 = 67108864u64,
+}
+
+pub fn ResponseCache.new(max_entries: u64 = 16u64, max_total_bytes: u64 = 67108864u64) -> ResponseCache {
+    ResponseCache {
+        entries: [],
+        next_seq: 1u64,
+        max_entries: if max_entries == 0u64 { 1u64 } else { max_entries },
+        max_total_bytes: if max_total_bytes == 0u64 { 1048576u64 } else { max_total_bytes },
+    }
+}
+
+priv fn cache_total_bytes(entries: [CachedEntry]) -> u64 {
+    let total: u64 = 0u64
+    for e in entries {
+        total += e.response.body.len()
+    }
+    total
+}
+
+pub fn ResponseCache.store(mut c: ResponseCache, response: coagula.core.ResponseData) -> str {
+    let id = "resp_${c.next_seq}"
+    c.next_seq += 1u64
+    c.entries.push(CachedEntry { id: id.clone(), response: response.clone() })
+    let drop_count: u64 = 0u64
+    let cur_len = c.entries.len()
+    if cur_len > c.max_entries {
+        drop_count = cur_len - c.max_entries
+    }
+    let total = cache_total_bytes(c.entries[drop_count..cur_len])
+    while drop_count + 1u64 < cur_len && total > c.max_total_bytes {
+        total -= c.entries[drop_count].response.body.len()
+        drop_count += 1u64
+    }
+    if drop_count > 0u64 {
+        let kept: Vec<CachedEntry> = Vec.with_capacity<CachedEntry>(cur_len - drop_count)
+        for i in drop_count..cur_len {
+            kept.push(CachedEntry {
+                id: c.entries[i].id.clone(),
+                response: c.entries[i].response.clone(),
+            })
+        }
+        c.entries = kept
+    }
+    id
+}
+
+pub fn ResponseCache.get(c: ResponseCache, id: str) -> Option<coagula.core.ResponseData> {
+    if c.entries.len() == 0u64 {
+        return .None
+    }
+    if id.len() == 0u64 || id == "latest" {
+        return .Some(c.entries[c.entries.len() - 1u64].response.clone())
+    }
+    for e in c.entries {
+        if e.id == id {
+            return .Some(e.response.clone())
+        }
+    }
+    .None
+}
+
+pub fn ResponseCache.list(c: ResponseCache) -> Vec<CachedResponseMeta> {
+    let out: Vec<CachedResponseMeta> = []
+    for e in c.entries {
+        out.push(CachedResponseMeta {
+            response_id: e.id.clone(),
+            status: e.response.status,
+            url: e.response.url.clone(),
+            size_bytes: e.response.size_bytes,
+            is_binary: e.response.is_binary,
+        })
+    }
+    out
+}
+
+/// Case-insensitive line search over a cached response body, returning up to `max_hits`
+/// formatted `line_no: snippet` entries.
+pub fn search_response_lines(body: str, pattern: str, max_hits: u64 = 25u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if pattern.len() == 0u64 {
+        return out
+    }
+    let needle = coagula.core.ascii_lower(pattern)
+    let line_no: u64 = 0u64
+    for line in body.lines() {
+        line_no += 1u64
+        if coagula.core.ascii_contains_ignore_case(line, needle) {
+            let trimmed = if line.len() > 240u64 {
+                let lb: [u8] = line
+                let cut = 240u64
+                while cut > 0u64 && (lb[cut] & 192u8) == 128u8 {
+                    cut -= 1u64
+                }
+                let head = std.text.from_utf8_slice(lb[0..cut]) ?? ""
+                "$head..."
+            } else {
+                line.clone()
+            }
+            out.push("L$line_no: $trimmed")
+            if out.len() >= max_hits {
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Returns a UTF-8-safe byte window `(slice, has_more)` from a cached response body.
+pub fn slice_response_text(body: str, offset: u64, length: u64) -> (str, bool) {
+    let b: [u8] = body
+    if offset >= b.len() {
+        return ("", false)
+    }
+    let start = offset
+    while start < b.len() && (b[start] & 192u8) == 128u8 {
+        start += 1u64
+    }
+    let lim = if length == 0u64 { 4096u64 } else { length }
+    let end = if start + lim > b.len() { b.len() } else { start + lim }
+    while end > start && end < b.len() && (b[end] & 192u8) == 128u8 {
+        end -= 1u64
+    }
+    let chunk = std.text.from_utf8_slice(b[start..end]) ?? ""
+    (chunk, end < b.len())
+}

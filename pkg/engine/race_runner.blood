@@ -1,0 +1,160 @@
+namespace coagula.engine
+
+@derive(Eq, Show, std.Json)
+pub struct RaceOutcomeClass {
+    pub status: u16,
+    pub count: u64,
+    pub sample_body: str,
+    pub min_latency_ns: u64,
+    pub max_latency_ns: u64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RaceReport {
+    pub url: str,
+    pub method: str,
+    pub burst_size: u64,
+    pub wall_ns: u64,
+    pub transport_errors: u64,
+    pub distinct_outcomes: u64,
+    pub success_2xx_count: u64,
+    pub suspicious_multi_success: bool,
+    pub classes: Vec<RaceOutcomeClass>,
+}
+
+priv struct RaceSample {
+    pub ok: bool,
+    pub status: u16,
+    pub latency_ns: u64,
+    pub normalized_sig: str,
+    pub sample_body: str,
+}
+
+priv fn bound_sample(raw: str, max_bytes: u64) -> str {
+    if raw.len() <= max_bytes {
+        return raw.clone()
+    }
+    let b: [u8] = raw
+    let cut = max_bytes
+    while cut > 0u64 && (b[cut] & 192u8) == 128u8 {
+        cut -= 1u64
+    }
+    let head = std.text.from_utf8_slice(b[0..cut]) ?? ""
+    "$head..."
+}
+
+/// Fires `burst_size` identical requests synchronized behind a hardware/OS
+/// `std.sync.Barrier` so every worker releases at the same microsecond,
+/// then classifies responses into structural equivalence classes to expose
+/// race conditions, double-spend windows, and broken idempotency keys.
+pub fn run_race(
+    spec: coagula.core.RequestSpec,
+    burst_size: u64,
+    ignore_fields: [str],
+) -> RaceReport needs { http.Client, std.tasks.Tasks } {
+    let n = if burst_size < 2u64 { 2u64 } else { burst_size }
+    let barrier = std.sync.Barrier.new(n)
+    let implicit_secrets = coagula.core.extract_request_secrets(spec)
+    let t_wall_start = std.perf.now_ns()
+
+    let samples = std.tasks.for_n_bounded<RaceSample>(n, n) { _i =>
+        let req_opt: Option<http.ClientRequest> = try {
+            .Some(to_client_request(spec)?)
+        } catch {
+            Error.InvalidHeader { .. } | Error.HttpFailed { .. } | Error.PolicyDenied { .. } => .None
+        }
+        // Synchronize all N workers right before issuing the HTTP call
+        let _ = barrier.wait()
+        if req_opt is .Some(req) {
+            let t0 = std.perf.now_ns()
+            try {
+                let resp = http.Client.execute(req)?
+                let t1 = std.perf.now_ns()
+                let raw_text = std.text.from_utf8_slice(resp.body.view_of()) ?? "<binary>"
+                let safe_text = coagula.core.redact_secrets(raw_text, implicit_secrets.view_of())
+                let norm = coagula.core.normalize_json_for_diff(safe_text, ignore_fields)
+                RaceSample {
+                    ok: true,
+                    status: resp.status,
+                    latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
+                    normalized_sig: norm,
+                    sample_body: bound_sample(safe_text, 512u64),
+                }
+            } catch {
+                http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
+                    let t1 = std.perf.now_ns()
+                    RaceSample {
+                        ok: false,
+                        status: 0u16,
+                        latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
+                        normalized_sig: "",
+                        sample_body: "",
+                    }
+                }
+            }
+        } else {
+            RaceSample {
+                ok: false,
+                status: 0u16,
+                latency_ns: 0u64,
+                normalized_sig: "",
+                sample_body: "",
+            }
+        }
+    }
+
+    let t_wall_end = std.perf.now_ns()
+    let wall_ns = if t_wall_end >= t_wall_start { t_wall_end - t_wall_start } else { 1u64 }
+
+    let classes: Vec<RaceOutcomeClass> = []
+    let class_sigs: Vec<str> = []
+    let transport_errors: u64 = 0u64
+    let success_2xx_count: u64 = 0u64
+
+    for s in samples {
+        if !s.ok {
+            transport_errors += 1u64
+            continue
+        }
+        if s.status >= 200u16 && s.status < 300u16 {
+            success_2xx_count += 1u64
+        }
+        let matched = for idx in 0..classes.len() {
+            if classes[idx].status == s.status && class_sigs[idx] == s.normalized_sig {
+                classes[idx].count += 1u64
+                if s.latency_ns < classes[idx].min_latency_ns {
+                    classes[idx].min_latency_ns = s.latency_ns
+                }
+                if s.latency_ns > classes[idx].max_latency_ns {
+                    classes[idx].max_latency_ns = s.latency_ns
+                }
+                break true
+            }
+        } else {
+            false
+        }
+        if !matched {
+            class_sigs.push(s.normalized_sig.clone())
+            classes.push(RaceOutcomeClass {
+                status: s.status,
+                count: 1u64,
+                sample_body: s.sample_body.clone(),
+                min_latency_ns: s.latency_ns,
+                max_latency_ns: s.latency_ns,
+            })
+        }
+    }
+
+    let suspicious = success_2xx_count > 1u64 && spec.method != .Get && spec.method != .Head && spec.method != .Options
+    RaceReport {
+        url: spec.url.clone(),
+        method: spec.method.as_str(),
+        burst_size: n,
+        wall_ns,
+        transport_errors,
+        distinct_outcomes: classes.len(),
+        success_2xx_count,
+        suspicious_multi_success: suspicious,
+        classes,
+    }
+}

@@ -1,0 +1,425 @@
+namespace coagula.core
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Head,
+    Options,
+}
+
+pub fn HttpMethod.as_str(m: HttpMethod) -> str {
+    match m {
+        .Get => "GET"
+        .Post => "POST"
+        .Put => "PUT"
+        .Patch => "PATCH"
+        .Delete => "DELETE"
+        .Head => "HEAD"
+        .Options => "OPTIONS"
+    }
+}
+
+pub fn HttpMethod.from_str(s: str) -> Option<HttpMethod> {
+    let tb: [u8] = s
+    let start: u64 = 0u64
+    let end: u64 = tb.len()
+    while start < end && std.bytes.is_space(tb[start]) {
+        start += 1u64
+    }
+    while end > start && std.bytes.is_space(tb[end - 1u64]) {
+        end -= 1u64
+    }
+    let slice = tb[start..end]
+    match slice.len() {
+        3u64 => {
+            if bytes_eq_ascii_lower(slice, "get") { return .Some(.Get) }
+            if bytes_eq_ascii_lower(slice, "put") { return .Some(.Put) }
+            .None
+        }
+        4u64 => {
+            if bytes_eq_ascii_lower(slice, "post") { return .Some(.Post) }
+            if bytes_eq_ascii_lower(slice, "head") { return .Some(.Head) }
+            .None
+        }
+        5u64 => {
+            if bytes_eq_ascii_lower(slice, "patch") { return .Some(.Patch) }
+            .None
+        }
+        6u64 => {
+            if bytes_eq_ascii_lower(slice, "delete") { return .Some(.Delete) }
+            .None
+        }
+        7u64 => {
+            if bytes_eq_ascii_lower(slice, "options") { return .Some(.Options) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Header {
+    pub name: str,
+    pub value: str,
+    pub enabled: bool = true,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RequestSpec {
+    pub name: str = "",
+    pub method: HttpMethod = .Get,
+    pub url: str = "",
+    pub headers: Vec<Header> = [],
+    pub body: str = "",
+    pub timeout_ms: u64 = 30000u64,
+    pub follow_redirects: bool = true,
+    pub description: str = "",
+}
+
+pub fn RequestSpec.new(method: HttpMethod, url: str) -> RequestSpec {
+    RequestSpec { method, url: url.clone() }
+}
+
+pub fn RequestSpec.add_header(mut r: RequestSpec, name: str, value: str) {
+    r.headers.push(Header { name: name.clone(), value: value.clone() })
+}
+
+pub fn RequestSpec.header_value(r: RequestSpec, name: str) -> Option<str> {
+    for h in r.headers {
+        if h.enabled && ascii_eq_ignore_case_any(h.name, name) {
+            return .Some(h.value.clone())
+        }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Timing {
+    pub total_ns: u64 = 0u64,
+    pub ttfb_ns: u64 = 0u64,
+    pub dns_ns: u64 = 0u64,
+    pub connect_ns: u64 = 0u64,
+    pub tls_ns: u64 = 0u64,
+    pub transfer_ns: u64 = 0u64,
+}
+
+@derive(Eq, Show)
+pub struct ResponseData {
+    pub status: u16 = 0u16,
+    pub status_text: str = "",
+    pub headers: Vec<Header> = [],
+    pub body: Vec<u8> = [],
+    pub timing: Timing = Timing {},
+    pub size_bytes: u64 = 0u64,
+    pub url: str = "",
+    pub is_binary: bool = false,
+}
+
+pub fn ResponseData.header_value(r: ResponseData, name: str) -> Option<str> {
+    for h in r.headers {
+        if ascii_eq_ignore_case_any(h.name, name) {
+            return .Some(h.value.clone())
+        }
+    }
+    .None
+}
+
+pub fn ResponseData.body_text(r: ResponseData) -> str {
+    if r.is_binary {
+        return ""
+    }
+    std.text.from_utf8_slice(r.body.view_of()) ?? ""
+}
+
+@derive(Eq, Show, std.Json)
+pub enum EnvSource {
+    Literal,
+    OsEnv { var_name: str },
+}
+
+@derive(Eq, Show, std.Json)
+pub struct EnvVar {
+    pub key: str,
+    pub value: str,
+    pub secret: bool = false,
+    pub source: EnvSource = .Literal,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Environment {
+    pub name: str = "default",
+    pub vars: Vec<EnvVar> = [],
+}
+
+pub fn Environment.new(name: str) -> Environment {
+    Environment { name: name.clone() }
+}
+
+pub fn Environment.set(mut e: Environment, key: str, value: str, secret: bool) {
+    for v in mut e.vars {
+        if v.key == key {
+            v.value = value.clone()
+            v.secret = secret
+            v.source = .Literal
+            return
+        }
+    }
+    e.vars.push(EnvVar { key: key.clone(), value: value.clone(), secret, source: .Literal })
+}
+
+pub fn Environment.set_os_env(mut e: Environment, key: str, var_name: str) {
+    for v in mut e.vars {
+        if v.key == key {
+            v.value = ""
+            v.secret = true
+            v.source = .OsEnv { var_name: var_name.clone() }
+            return
+        }
+    }
+    e.vars.push(EnvVar {
+        key: key.clone(),
+        value: "",
+        secret: true,
+        source: .OsEnv { var_name: var_name.clone() },
+    })
+}
+
+pub fn Environment.get(e: Environment, key: str) -> Option<EnvVar> {
+    for v in e.vars {
+        if v.key == key {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+pub fn Environment.find_index_bytes(e: Environment, key: [u8]) -> Option<u64> {
+    for i in 0..e.vars.len() {
+        let kb: [u8] = e.vars[i].key
+        if std.bytes.eq(kb, key) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Collection {
+    pub name: str = "coagula",
+    pub base_url: str = "",
+    pub requests: Vec<RequestSpec> = [],
+    pub envs: Vec<Environment> = [],
+}
+
+pub fn Collection.find_request(c: Collection, name: str) -> Option<RequestSpec> {
+    for r in c.requests {
+        if r.name == name {
+            return .Some(r.clone())
+        }
+    }
+    .None
+}
+
+pub fn Collection.find_env(c: Collection, name: str) -> Option<Environment> {
+    for e in c.envs {
+        if e.name == name {
+            return .Some(e.clone())
+        }
+    }
+    .None
+}
+
+pub fn Collection.request_names(c: Collection) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in c.requests {
+        out.push(r.name.clone())
+    }
+    out
+}
+
+pub fn Collection.env_names(c: Collection) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in c.envs {
+        out.push(e.name.clone())
+    }
+    out
+}
+
+pub fn bytes_eq_ascii_lower(a: [u8], lower_b: str) -> bool {
+    let bb: [u8] = lower_b
+    if a.len() != bb.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        let ca = a[i]
+        let la = if ca >= 65u8 && ca <= 90u8 { ca + 32u8 } else { ca }
+        if la != bb[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn ascii_eq_ignore_case(a: str, lower_b: str) -> bool {
+    let ab: [u8] = a
+    bytes_eq_ascii_lower(ab, lower_b)
+}
+
+pub fn ascii_eq_ignore_case_any(a: str, b: str) -> bool {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    if ab.len() != bb.len() {
+        return false
+    }
+    for i in 0..ab.len() {
+        let ca = ab[i]
+        let cb = bb[i]
+        let la = if ca >= 65u8 && ca <= 90u8 { ca + 32u8 } else { ca }
+        let lb = if cb >= 65u8 && cb <= 90u8 { cb + 32u8 } else { cb }
+        if la != lb {
+            return false
+        }
+    }
+    true
+}
+
+pub fn ascii_starts_with_ignore_case(a: str, lower_prefix: str) -> bool {
+    let ab: [u8] = a
+    let pb: [u8] = lower_prefix
+    if ab.len() < pb.len() {
+        return false
+    }
+    bytes_eq_ascii_lower(ab[0..pb.len()], lower_prefix)
+}
+
+pub fn ascii_contains_ignore_case(haystack: str, lower_needle: str) -> bool {
+    let nb: [u8] = lower_needle
+    let nlen = nb.len()
+    if nlen == 0u64 {
+        return true
+    }
+    let hb: [u8] = haystack
+    let hlen = hb.len()
+    if nlen > hlen {
+        return false
+    }
+    let first = nb[0]
+    let first_up = if first >= 97u8 && first <= 122u8 { first - 32u8 } else { first }
+    let limit = hlen - nlen + 1u64
+    let i: u64 = 0u64
+    while i < limit {
+        let pos = if first != first_up {
+            std.bytes.find_byte2(hb, i, limit, first, first_up)
+        } else {
+            std.bytes.find_byte(hb, i, limit, first)
+        }
+        if pos >= limit {
+            return false
+        }
+        let ok = for j in 1..nlen {
+            let c = hb[pos + j]
+            let lc = if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+            if lc != nb[j] {
+                break false
+            }
+        } else {
+            true
+        }
+        if ok {
+            return true
+        }
+        i = pos + 1u64
+    }
+    false
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for i in 0..b.len() {
+        let ch = b[i]
+        if ch >= 97u8 && ch <= 122u8 {
+            out.push_byte(ch - 32u8)
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    out.into_str() ?? s.clone()
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for i in 0..b.len() {
+        let ch = b[i]
+        if ch >= 65u8 && ch <= 90u8 {
+            out.push_byte(ch + 32u8)
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    out.into_str() ?? s.clone()
+}
+
+pub fn format_duration_ns(ns: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(24u64)
+    if ns < 1000u64 {
+        out.push_u64(ns)
+        out.push_str(" ns")
+    } else if ns < 1000000u64 {
+        let us = ns / 1000u64
+        let rem = (ns % 1000u64) / 100u64
+        out.push_u64(us)
+        out.push_byte(46u8)
+        out.push_u64(rem)
+        out.push_str(" us")
+    } else if ns < 1000000000u64 {
+        let ms = ns / 1000000u64
+        let rem = (ns % 1000000u64) / 100000u64
+        out.push_u64(ms)
+        out.push_byte(46u8)
+        out.push_u64(rem)
+        out.push_str(" ms")
+    } else {
+        let sec = ns / 1000000000u64
+        let rem = (ns % 1000000000u64) / 10000000u64
+        out.push_u64(sec)
+        out.push_byte(46u8)
+        if rem < 10u64 {
+            out.push_byte(48u8)
+        }
+        out.push_u64(rem)
+        out.push_str(" s")
+    }
+    out.into_str() ?? "0 ns"
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(24u64)
+    if bytes < 1024u64 {
+        out.push_u64(bytes)
+        out.push_str(" B")
+    } else if bytes < 1048576u64 {
+        let kb = bytes / 1024u64
+        let rem = ((bytes % 1024u64) * 10u64) / 1024u64
+        out.push_u64(kb)
+        out.push_byte(46u8)
+        out.push_u64(rem)
+        out.push_str(" KiB")
+    } else {
+        let mb = bytes / 1048576u64
+        let rem = ((bytes % 1048576u64) * 100u64) / 1048576u64
+        out.push_u64(mb)
+        out.push_byte(46u8)
+        if rem < 10u64 {
+            out.push_byte(48u8)
+        }
+        out.push_u64(rem)
+        out.push_str(" MiB")
+    }
+    out.into_str() ?? "0 B"
+}

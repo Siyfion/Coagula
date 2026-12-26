@@ -1,0 +1,102 @@
+name = "public-apis"
+base_url = "https://api.github.com"
+
+[env.public]
+GITHUB_API = "https://api.github.com"
+GITLAB_API = "https://gitlab.com/api/v4"
+GITLAB_GQL = "https://gitlab.com/api/graphql"
+VERCEL_API = "https://api.vercel.com"
+VERCEL_STATUS = "https://www.vercel-status.com/api/v2"
+CF_API = "https://api.cloudflare.com/client/v4"
+CF_STATUS = "https://www.cloudflarestatus.com/api/v2"
+GITHUB_TOKEN = "env:GITHUB_TOKEN"
+GITLAB_TOKEN = "env:GITLAB_TOKEN"
+VERCEL_TOKEN = "env:VERCEL_TOKEN"
+CLOUDFLARE_API_TOKEN = "env:CLOUDFLARE_API_TOKEN"
+
+[[request]]
+name = "github_blood_repo"
+method = "GET"
+url = "{{GITHUB_API}}/repos/anomalyco/blood"
+description = "GitHub REST API: Blood repository metadata"
+[request.headers]
+Accept = "application/vnd.github+json"
+X-GitHub-Api-Version = "2022-11-28"
+
+[[request]]
+name = "github_blood_latest_release"
+method = "GET"
+url = "{{GITHUB_API}}/repos/anomalyco/blood/releases/latest"
+description = "GitHub REST API: Latest Blood release & assets"
+[request.headers]
+Accept = "application/vnd.github+json"
+
+[[request]]
+name = "github_graphql_viewer"
+method = "POST"
+url = "{{GITHUB_API}}/graphql"
+description = "GitHub GraphQL API (requires GITHUB_TOKEN env var)"
+body = "{\"query\":\"{ viewer { login name repositories(first: 5) { nodes { name stargazerCount } } } }\"}"
+[request.headers]
+Authorization = "Bearer {{GITHUB_TOKEN}}"
+Content-Type = "application/json"
+
+[[request]]
+name = "gitlab_project_rest"
+method = "GET"
+url = "{{GITLAB_API}}/projects/gitlab-org%2Fgitlab"
+description = "GitLab Public REST API: gitlab-org/gitlab project details"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "gitlab_public_projects"
+method = "GET"
+url = "{{GITLAB_API}}/projects?visibility=public&order_by=star_count&per_page=5"
+description = "GitLab Public REST API: Top starred public projects"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "gitlab_project_graphql"
+method = "POST"
+url = "{{GITLAB_GQL}}"
+description = "GitLab Public GraphQL API (works unauthenticated!)"
+body = "{\"query\":\"{ project(fullPath: \\\"gitlab-org/gitlab\\\") { id name fullPath starCount forksCount webUrl } }\"}"
+[request.headers]
+Content-Type = "application/json"
+Accept = "application/json"
+
+[[request]]
+name = "cloudflare_status"
+method = "GET"
+url = "{{CF_STATUS}}/summary.json"
+description = "Cloudflare Status API: global component health"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "cloudflare_verify_token"
+method = "GET"
+url = "{{CF_API}}/user/tokens/verify"
+description = "Cloudflare API v4: verify CLOUDFLARE_API_TOKEN env var"
+[request.headers]
+Authorization = "Bearer {{CLOUDFLARE_API_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "vercel_status"
+method = "GET"
+url = "{{VERCEL_STATUS}}/summary.json"
+description = "Vercel Status API: global component health"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "vercel_user"
+method = "GET"
+url = "{{VERCEL_API}}/v2/user"
+description = "Vercel REST API: authenticated user (uses VERCEL_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{VERCEL_TOKEN}}"
+Accept = "application/json"

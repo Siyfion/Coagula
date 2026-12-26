@@ -1,0 +1,26 @@
+# Coagula Security Egress & Workspace Policy Manifest
+# Pass with: coagula mcp --policy coagula-policy.toml
+
+[egress]
+# Set true only when explicitly debugging localhost / private staging networks
+allow_private_ips = false
+# Always block AWS/GCP/Azure instance metadata endpoints (169.254.169.254, etc.)
+block_cloud_metadata = true
+# Optional strict host allowlist (empty = allow all public hosts not in denied_hosts)
+allowed_hosts = ["api.github.com", "*.gitlab.com", "api.cloudflare.com", "api.vercel.com", "httpbin.org"]
+denied_hosts = []
+# Optional allowed HTTP methods (empty = all standard HTTP methods)
+allowed_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+# Restrict collection/history file access to explicit workspace directories
+workspace_roots = []
+
+[bench]
+max_requests = 1000
+max_concurrency = 32
+
+[secrets]
+# Bind OS environment secrets to specific hosts to prevent prompt-injection exfiltration
+GITHUB_TOKEN = ["api.github.com", "*.github.com"]
+GITLAB_TOKEN = ["gitlab.com", "*.gitlab.com"]
+CLOUDFLARE_API_TOKEN = ["api.cloudflare.com"]
+VERCEL_TOKEN = ["api.vercel.com"]

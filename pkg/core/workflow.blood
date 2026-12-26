@@ -1,0 +1,114 @@
+namespace coagula.core
+
+@derive(Eq, Show, std.Json)
+pub struct WorkflowExtract {
+    pub var_name: str,
+    pub json_path: str,
+    pub secret: bool = false,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WorkflowStep {
+    pub name: str,
+    /// Optional saved request name in a `.coag.toml` collection.
+    pub request: str = "",
+    /// Optional inline HTTP method + URL + headers + body when not referencing a saved request.
+    pub method: str = "GET",
+    pub url: str = "",
+    pub headers: Vec<Header> = [],
+    pub body: str = "",
+    /// Variables to extract from the JSON response into subsequent steps' environment.
+    pub extract: Vec<WorkflowExtract> = [],
+    /// Optional expected HTTP status code (0 = any).
+    pub assert_status: u16 = 0u16,
+    /// Optional JSON path that must exist and match `assert_contains` (if non-empty).
+    pub assert_path: str = "",
+    pub assert_contains: str = "",
+    /// Optional retry count on non-matching status or transport error.
+    pub max_retries: u64 = 0u64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WorkflowSpec {
+    pub name: str,
+    pub description: str = "",
+    pub steps: Vec<WorkflowStep> = [],
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WorkflowStepResult {
+    pub name: str,
+    pub method: str,
+    pub url: str,
+    pub status: u16,
+    pub attempts: u64,
+    pub duration_ns: u64,
+    pub passed: bool,
+    pub error: str = "",
+    pub extracted_vars: Vec<str> = [],
+    pub output_shape: str = "",
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WorkflowReport {
+    pub workflow: str,
+    pub passed: bool,
+    pub total_steps: u64,
+    pub completed_steps: u64,
+    pub wall_ns: u64,
+    pub steps: Vec<WorkflowStepResult>,
+}
+
+/// Parses optional `[[workflow]]` definitions from a `.coag.toml` collection file.
+pub fn parse_workflows_toml(text: str) -> Vec<WorkflowSpec> fails { CollectionError } {
+    let doc = try { toml.parse(text)? } catch {
+        e => fail .TomlParse { message: "$e" }
+    }
+    let out: Vec<WorkflowSpec> = []
+    if doc.get_array("workflow") is .Some(wfs) {
+        for wf in wfs {
+            let spec = WorkflowSpec {
+                name: wf.get_str("name") ?? "workflow",
+                description: wf.get_str("description") ?? "",
+            }
+            if wf.get_array("step") is .Some(steps_arr) {
+                for st in steps_arr {
+                    let step = WorkflowStep {
+                        name: st.get_str("name") ?? "step",
+                        request: st.get_str("request") ?? "",
+                        method: st.get_str("method") ?? "GET",
+                        url: st.get_str("url") ?? "",
+                        body: st.get_str("body") ?? "",
+                        assert_status: (st.get_int("assert_status") ?? 0i64).to_u16(),
+                        assert_path: st.get_str("assert_path") ?? "",
+                        assert_contains: st.get_str("assert_contains") ?? "",
+                        max_retries: (st.get_int("max_retries") ?? 0i64).to_u64(),
+                    }
+                    if st.get_table("extract") is .Some(ext_tbl) {
+                        if ext_tbl is .Table { entries } {
+                            for e in entries {
+                                if e.value is .Str { v } {
+                                    let is_sec = v.starts_with("secret:")
+                                    let path_str = if is_sec {
+                                        let vb: [u8] = v
+                                        std.text.from_utf8_slice(vb[7..vb.len()]) ?? ""
+                                    } else {
+                                        v.clone()
+                                    }
+                                    step.extract.push(WorkflowExtract {
+                                        var_name: e.key.clone(),
+                                        json_path: path_str,
+                                        secret: is_sec,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    spec.steps.push(step)
+                }
+            }
+            out.push(spec)
+        }
+    }
+    out
+}
