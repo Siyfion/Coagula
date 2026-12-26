@@ -6,6 +6,68 @@ pub enum CurlParseError {
     MissingUrl,
     MissingFlagValue { flag: str },
     UnterminatedQuote,
+    Unsupported { what: str },
+}
+
+pub fn CurlParseError.describe(e: CurlParseError) -> str {
+    match e {
+        .EmptyCommand => "The curl command is empty."
+        .MissingUrl => "The curl command has no URL."
+        .MissingFlagValue { flag } => "curl flag '$flag' needs a value."
+        .UnterminatedQuote => "The curl command has an unclosed quote."
+        .Unsupported { what } => "Cannot import '$what': it has no equivalent in a saved request."
+    }
+}
+
+/// Splits `-XPOST`, `-H'A: b'` and `-sSL` into one flag per token, each value on its own.
+priv fn split_short_flags(tokens: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let value_next = false
+    for t in tokens {
+        let b: [u8] = t
+        if value_next || b.len() <= 2u64 || b[0] != 45u8 || b[1] == 45u8 {
+            value_next = !value_next && takes_value(t)
+            out.push(t.clone())
+            continue
+        }
+        for i in 1..b.len() {
+            let flag = "-${std.text.from_utf8_slice(b[i..(i + 1u64)]) ?? ""}"
+            out.push(flag.clone())
+            if takes_value(flag) {
+                if i + 1u64 < b.len() {
+                    out.push(std.text.from_utf8_slice(b[(i + 1u64)..b.len()]) ?? "")
+                } else {
+                    value_next = true
+                }
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn basic_credentials(user_password: str) -> str {
+    let raw: [u8] = user_password
+    std.enc.base64_str(raw, .Standard)
+}
+
+priv fn takes_value(flag: str) -> bool {
+    match flag {
+        "-X" | "--request" | "-H" | "--header" | "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" | "--data-urlencode" | "--json" => true
+        "-A" | "--user-agent" | "-e" | "--referer" | "-b" | "--cookie" | "-u" | "--user" | "--url" | "-m" | "--max-time" => true
+        "-o" | "--output" | "-w" | "--write-out" | "--connect-timeout" => true
+        _ => false
+    }
+}
+
+/// Flags that change only what curl prints or how it connects, not the request itself.
+priv fn is_harmless(flag: str) -> bool {
+    match flag {
+        "-s" | "--silent" | "-S" | "--show-error" | "-i" | "--include" | "-v" | "--verbose" | "-f" | "--fail" | "-g" | "--globoff" => true
+        "-N" | "--no-buffer" | "-k" | "--insecure" | "--compressed" | "--http1.1" | "--http2" | "--fail-with-body" | "--no-progress-meter" => true
+        "-o" | "--output" | "-w" | "--write-out" | "--connect-timeout" => true
+        _ => false
+    }
 }
 
 priv fn tokenize_shell(cmd: str) -> Vec<str> fails { CurlParseError } {
@@ -111,15 +173,18 @@ priv fn split_header_line(line: str) -> Option<Header> {
     .Some(Header { name, value: val })
 }
 
-/// Parses a `curl` command string into a Coagula `RequestSpec`.
+/// Parses a `curl` command string into a Coagula `RequestSpec`. Anything that would change the
+/// request but cannot be represented is an error, never a silently different request.
 pub fn parse_curl(cmd: str) -> RequestSpec fails { CurlParseError } {
-    let tokens = tokenize_shell(cmd)?
+    let raw_tokens = tokenize_shell(cmd)?
+    let tokens = split_short_flags(raw_tokens.view_of())
     if tokens.len() == 0u64 {
         fail .EmptyCommand
     }
 
     let req = RequestSpec {}
     let method_explicit = false
+    let data_in_query = false
     let body_buf = std.bytes.Bytes.new()
     let i: u64 = 0u64
 
@@ -128,79 +193,91 @@ pub fn parse_curl(cmd: str) -> RequestSpec fails { CurlParseError } {
     }
 
     while i < tokens.len() {
-        let tok = tokens[i]
-        if tok == "-X" || tok == "--request" {
-            if i + 1u64 >= tokens.len() {
-                fail .MissingFlagValue { flag: tok.clone() }
+        let flag = tokens[i]
+        i += 1u64
+        let value = ""
+        if takes_value(flag) {
+            if i >= tokens.len() {
+                fail .MissingFlagValue { flag: flag.clone() }
             }
+            value = tokens[i].clone()
             i += 1u64
-            if HttpMethod.from_str(tokens[i]) is .Some(m) {
-                req.method = m
+        }
+        match flag {
+            "-X" | "--request" => {
+                req.method = HttpMethod.from_str(value) ?? fail .Unsupported { what: "$flag $value" }
                 method_explicit = true
             }
-        } else if tok == "-H" || tok == "--header" {
-            if i + 1u64 >= tokens.len() {
-                fail .MissingFlagValue { flag: tok.clone() }
+            "-H" | "--header" => {
+                if split_header_line(value) is .Some(h) {
+                    req.headers.push(h)
+                }
             }
-            i += 1u64
-            if split_header_line(tokens[i]) is .Some(h) {
-                req.headers.push(h)
+            "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" | "--data-urlencode" | "--json" => {
+                if flag == "--data-urlencode" || (value.starts_with("@") && flag != "--data-raw") {
+                    fail .Unsupported { what: "$flag $value" }
+                }
+                if body_buf.len() > 0u64 && flag != "--json" {
+                    body_buf.push_byte(38u8)
+                }
+                body_buf.push_str(value)
+                if !method_explicit {
+                    req.method = .Post
+                }
+                if flag == "--json" {
+                    if req.header_value("content-type") is .None {
+                        req.add_header("Content-Type", "application/json")
+                    }
+                    if req.header_value("accept") is .None {
+                        req.add_header("Accept", "application/json")
+                    }
+                }
             }
-        } else if tok == "-d" || tok == "--data" || tok == "--data-raw" || tok == "--data-binary" || tok == "--data-ascii" {
-            if i + 1u64 >= tokens.len() {
-                fail .MissingFlagValue { flag: tok.clone() }
+            "-A" | "--user-agent" => req.add_header("User-Agent", value)
+            "-e" | "--referer" => req.add_header("Referer", value)
+            "-b" | "--cookie" => {
+                if !value.contains("=") {
+                    fail .Unsupported { what: "$flag $value" }
+                }
+                req.add_header("Cookie", value)
             }
-            i += 1u64
-            if body_buf.len() > 0u64 {
-                body_buf.push_byte(38u8)
+            "-u" | "--user" => req.add_header("Authorization", "Basic ${basic_credentials(value)}")
+            "-m" | "--max-time" => {
+                let secs = std.num.parse_u64(value) ?? fail .Unsupported { what: "$flag $value" }
+                req.timeout_ms = secs * 1000u64
             }
-            body_buf.push_str(tokens[i])
-            if !method_explicit {
-                req.method = .Post
+            "-G" | "--get" => data_in_query = true
+            "-L" | "--location" => req.follow_redirects = true
+            "-I" | "--head" => {
+                req.method = .Head
+                method_explicit = true
             }
-        } else if tok == "--json" {
-            if i + 1u64 >= tokens.len() {
-                fail .MissingFlagValue { flag: tok.clone() }
+            "--url" => req.url = value
+            _ => {
+                if is_harmless(flag) {
+                    continue
+                }
+                if flag.starts_with("-") || req.url.len() > 0u64 {
+                    fail .Unsupported { what: flag.clone() }
+                }
+                req.url = flag.clone()
             }
-            i += 1u64
-            body_buf.push_str(tokens[i])
-            if !method_explicit {
-                req.method = .Post
-            }
-            if req.header_value("content-type") is .None {
-                req.add_header("Content-Type", "application/json")
-            }
-            if req.header_value("accept") is .None {
-                req.add_header("Accept", "application/json")
-            }
-        } else if tok == "-A" || tok == "--user-agent" {
-            if i + 1u64 >= tokens.len() {
-                fail .MissingFlagValue { flag: tok.clone() }
-            }
-            i += 1u64
-            req.add_header("User-Agent", tokens[i].clone())
-        } else if tok == "-L" || tok == "--location" {
-            req.follow_redirects = true
-        } else if tok == "--url" {
-            if i + 1u64 >= tokens.len() {
-                fail .MissingFlagValue { flag: tok.clone() }
-            }
-            i += 1u64
-            req.url = tokens[i].clone()
-        } else if tok == "-I" || tok == "--head" {
-            req.method = .Head
-            method_explicit = true
-        } else if !tok.starts_with("-") && req.url.len() == 0u64 {
-            req.url = tok.clone()
         }
-        i += 1u64
     }
 
     if req.url.len() == 0u64 {
         fail .MissingUrl
     }
-    if body_buf.len() > 0u64 {
-        req.body = body_buf.to_str() ?? ""
+    let body = body_buf.into_str() ?? ""
+    if data_in_query {
+        if !method_explicit {
+            req.method = .Get
+        }
+        if body.len() > 0u64 {
+            req.url = if req.url.contains("?") { "${req.url}&$body" } else { "${req.url}?$body" }
+        }
+    } else {
+        req.body = body
     }
     req
 }

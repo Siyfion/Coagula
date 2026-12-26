@@ -213,6 +213,43 @@ pub struct Collection {
     pub base_url: str = "",
     pub requests: Vec<RequestSpec> = [],
     pub envs: Vec<Environment> = [],
+    pub workflows: Vec<WorkflowSpec> = [],
+}
+
+/// The URL a request in a collection goes to: a `/path` is relative to the collection's `base_url`.
+pub fn join_base_url(base_url: str, url: str) -> str {
+    if base_url.len() == 0u64 || !url.starts_with("/") {
+        return url.clone()
+    }
+    if base_url.ends_with("/") {
+        let b: [u8] = url
+        return "$base_url${std.text.from_utf8_slice(b[1..b.len()]) ?? ""}"
+    }
+    "$base_url$url"
+}
+
+/// Finds a saved request ready to run, with its URL resolved against `base_url`.
+pub fn Collection.runnable_request(c: Collection, name: str) -> Option<RequestSpec> {
+    let found = c.find_request(name)
+    if found is .Some(r) {
+        let out = r.clone()
+        out.url = join_base_url(c.base_url, r.url)
+        return .Some(out)
+    }
+    .None
+}
+
+pub fn Collection.workflow_names(c: Collection) -> Vec<str> {
+    [w.name.clone() for w in c.workflows]
+}
+
+pub fn Collection.find_workflow(c: Collection, name: str) -> Option<WorkflowSpec> {
+    for w in c.workflows {
+        if w.name == name {
+            return .Some(w.clone())
+        }
+    }
+    .None
 }
 
 pub fn Collection.find_request(c: Collection, name: str) -> Option<RequestSpec> {

@@ -556,6 +556,20 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
         }
         return std.text.from_utf8_slice(bytes[cur_at..end]) ?? ""
     }
+    // `items.0.id` means the same as `items[0].id` when the value is an array.
+    if bytes[cur_at] == 91u8 && b[i] >= 48u8 && b[i] <= 57u8 {
+        let j = std.bytes.find_byte2(b, i, n, 46u8, 91u8)
+        return extract_index_at(bytes, cur_at, parse_u64_slice(b[i..j], path)?, path, b, j)?
+    }
+    // `["odd.key"]` names a key that contains dots or brackets.
+    if b[i] == 91u8 && i + 1u64 < n && (b[i + 1u64] == 34u8 || b[i + 1u64] == 39u8) {
+        let quote = b[i + 1u64]
+        let end = std.bytes.find_byte(b, i + 2u64, n, quote)
+        if end + 1u64 >= n || b[end + 1u64] != 93u8 {
+            fail .InvalidPath { path: path.clone() }
+        }
+        return extract_key_at(bytes, cur_at, b[(i + 2u64)..end], path, b, end + 2u64)?
+    }
     if b[i] == 91u8 {
         let start = i + 1u64
         let j = std.bytes.find_byte(b, start, n, 93u8)
@@ -581,12 +595,28 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
             let out = std.bytes.Bytes.with_capacity(128u64)
             out.push_byte(91u8)
             let idx: u64 = 0u64
+            let any_found = false
+            let first_miss: Option<ExtractError> = .None
             while true {
                 if idx > 0u64 {
                     out.push_byte(44u8)
                 }
-                let val = extract_path_at(bytes, at, path, b, rest_pos)?
-                out.push_str(val)
+                // An element without the field yields null, so results still line up with the array.
+                match try extract_path_at(bytes, at, path, b, rest_pos) {
+                    .Ok(val) => {
+                        any_found = true
+                        out.push_str(val)
+                    }
+                    .Err(e) => {
+                        if !(e is .NotFound { .. }) {
+                            fail e
+                        }
+                        if first_miss is .None {
+                            first_miss = .Some(e)
+                        }
+                        out.push_str("null")
+                    }
+                }
                 try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
                     e => fail .BadJson { message: e.format() }
                 }
@@ -604,6 +634,11 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
                 at = std.json.skip_ws(bytes, at + 1u64)
             }
             out.push_byte(93u8)
+            if !any_found {
+                if first_miss is .Some(e) {
+                    fail e
+                }
+            }
             return out.into_str() ?? "[]"
         }
 
@@ -615,17 +650,12 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
             }
             let left_part = idx_slice[0..colon]
             let right_part = idx_slice[(colon + 1u64)..idx_slice.len()]
-            let s_from: u64 = if left_part.len() == 0u64 {
-                0u64
-            } else {
-                parse_u64_slice(left_part, path)?
-            }
+            // Negative bounds count from the end, which needs the length first.
+            let from_end = (left_part.len() > 0u64 && left_part[0] == 45u8) || (right_part.len() > 0u64 && right_part[0] == 45u8)
+            let total = if from_end { count_array_at(bytes, cur_at, path)? } else { 0u64 }
+            let s_from: u64 = if left_part.len() == 0u64 { 0u64 } else { parse_slice_bound(left_part, total, path)? }
             let has_to = right_part.len() > 0u64
-            let s_to: u64 = if has_to {
-                parse_u64_slice(right_part, path)?
-            } else {
-                std.u64.MAX
-            }
+            let s_to: u64 = if has_to { parse_slice_bound(right_part, total, path)? } else { std.u64.MAX }
             let at = std.json.skip_ws(bytes, cur_at + 1u64)
             if at >= blen {
                 fail .BadJson { message: "unexpected EOF in array" }
@@ -723,42 +753,59 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
         }
 
         // Direct positive index [k]
-        let idx = parse_u64_slice(idx_slice, path)?
-        let at = std.json.skip_ws(bytes, cur_at + 1u64)
+        return extract_index_at(bytes, cur_at, parse_u64_slice(idx_slice, path)?, path, b, rest_pos)?
+    }
+
+    let j = std.bytes.find_byte2(b, i, n, 46u8, 91u8)
+    extract_key_at(bytes, cur_at, b[i..j], path, b, j)?
+}
+
+priv fn parse_slice_bound(s: [u8], total: u64, path: str) -> u64 fails { ExtractError } {
+    if s[0] == 45u8 {
+        let back = parse_u64_slice(s[1..s.len()], path)?
+        return if back > total { 0u64 } else { total - back }
+    }
+    parse_u64_slice(s, path)?
+}
+
+/// Follows the rest of the path from element `idx` of the array at `cur_at`.
+priv fn extract_index_at(bytes: [u8], cur_at: u64, idx: u64, path: str, b: [u8], rest_pos: u64) -> str fails { ExtractError } {
+    let blen = bytes.len()
+    let at = std.json.skip_ws(bytes, cur_at + 1u64)
+    if at >= blen {
+        fail .BadJson { message: "unexpected EOF in array" }
+    }
+    if bytes[at] == 93u8 {
+        fail .NotFound { path: path.clone(), available_keys: [] }
+    }
+    for _ in 0..idx {
+        try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
+            e => fail .BadJson { message: e.format() }
+        }
+        if at < blen && bytes[at] <= 32u8 {
+            at = std.json.skip_ws(bytes, at)
+        }
         if at >= blen {
             fail .BadJson { message: "unexpected EOF in array" }
         }
         if bytes[at] == 93u8 {
             fail .NotFound { path: path.clone(), available_keys: [] }
         }
-        for _ in 0..idx {
-            try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
-                e => fail .BadJson { message: e.format() }
-            }
-            if at < blen && bytes[at] <= 32u8 {
-                at = std.json.skip_ws(bytes, at)
-            }
-            if at >= blen {
-                fail .BadJson { message: "unexpected EOF in array" }
-            }
-            if bytes[at] == 93u8 {
-                fail .NotFound { path: path.clone(), available_keys: [] }
-            }
-            if bytes[at] != 44u8 {
-                fail .BadJson { message: "expected ',' or ']' in array" }
-            }
-            at += 1u64
-            if at < blen && bytes[at] <= 32u8 {
-                at = std.json.skip_ws(bytes, at)
-            }
+        if bytes[at] != 44u8 {
+            fail .BadJson { message: "expected ',' or ']' in array" }
         }
-        return extract_path_at(bytes, at, path, b, rest_pos)?
+        at += 1u64
+        if at < blen && bytes[at] <= 32u8 {
+            at = std.json.skip_ws(bytes, at)
+        }
     }
+    extract_path_at(bytes, at, path, b, rest_pos)?
+}
 
-    // Object field lookup — zero allocation key comparison!
-    let start = i
-    let j = std.bytes.find_byte2(b, start, n, 46u8, 91u8)
-    let want_key = b[start..j]
+/// Follows the rest of the path from field `want_key` of the object at `cur_at`, comparing keys in
+/// place without allocating.
+priv fn extract_key_at(bytes: [u8], cur_at: u64, want_key: [u8], path: str, b: [u8], rest_pos: u64) -> str fails { ExtractError } {
+    let blen = bytes.len()
     if bytes[cur_at] != 123u8 {
         fail .NotFound { path: path.clone(), available_keys: [] }
     }
@@ -772,7 +819,7 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
                 e => fail .BadJson { message: e.format() }
             }
             if key_raw.len() >= 2u64 && std.bytes.eq(key_raw[1..(key_raw.len() - 1u64)], want_key) {
-                return extract_path_at(bytes, at, path, b, j)?
+                return extract_path_at(bytes, at, path, b, rest_pos)?
             }
             try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
                 e => fail .BadJson { message: e.format() }
@@ -791,6 +838,26 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
         }
     }
     fail .NotFound { path: path.clone(), available_keys: collect_object_keys_at(bytes, cur_at, 16u64) }
+}
+
+/// The path grammar, for error messages and tool descriptions.
+pub const PATH_GRAMMAR: str = "a.b, [0], [-1], [*], [1:3], [\"odd.key\"]"
+
+pub fn ExtractError.describe(e: ExtractError) -> str {
+    match e {
+        .NotFound { path, available_keys } => {
+            if available_keys.len() == 0u64 {
+                return "Path '$path' not found."
+            }
+            let keys: Vec<str> = []
+            for k in available_keys {
+                keys.push(if k.contains(".") || k.contains("[") { "[\"$k\"]" } else { k.clone() })
+            }
+            "Path '$path' not found. Keys there: ${join_comma(keys.view_of())}."
+        }
+        .BadJson { message } => "The body is not valid JSON: $message."
+        .InvalidPath { path } => "Invalid path '$path'. Use $PATH_GRAMMAR."
+    }
 }
 
 /// Extracts a raw JSON value at a dotted/indexed path such as `data.items[0].name`,

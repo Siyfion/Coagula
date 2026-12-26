@@ -107,11 +107,84 @@ pub fn parse_collection_toml(text: str) -> Collection fails { CollectionError } 
             if item.get_table("headers") is .Some(hdrs) {
                 req.headers = parse_headers_table(hdrs)
             }
+            if item.get_table("disabled_headers") is .Some(hdrs) {
+                for h in parse_headers_table(hdrs) {
+                    req.headers.push(Header { name: h.name.clone(), value: h.value.clone(), enabled: false })
+                }
+            }
             col.requests.push(req)
         }
     }
+    col.workflows = parse_workflows(doc)
 
     col
+}
+
+priv fn write_str_field(mut out: std.bytes.Bytes, key: str, value: str) {
+    if value.len() > 0u64 {
+        out.push_str(key)
+        out.push_str(" = ")
+        toml.write_toml_basic_str(mut out, value)
+        out.push_byte(10u8)
+    }
+}
+
+priv fn write_int_field(mut out: std.bytes.Bytes, key: str, value: u64) {
+    out.push_str(key)
+    out.push_str(" = ")
+    out.push_u64(value)
+    out.push_byte(10u8)
+}
+
+priv fn write_headers(mut out: std.bytes.Bytes, table: str, headers: [Header], enabled: bool) {
+    let opened = false
+    for h in headers {
+        if h.enabled != enabled {
+            continue
+        }
+        if !opened {
+            out.push_str("[$table]\n")
+            opened = true
+        }
+        toml.write_toml_key_seg(mut out, h.name)
+        out.push_str(" = ")
+        toml.write_toml_basic_str(mut out, h.value)
+        out.push_byte(10u8)
+    }
+}
+
+priv fn write_workflow(mut out: std.bytes.Bytes, wf: WorkflowSpec) {
+    out.push_str("\n[[workflow]]\n")
+    write_str_field(mut out, "name", wf.name)
+    write_str_field(mut out, "description", wf.description)
+    for st in wf.steps {
+        out.push_str("\n[[workflow.step]]\n")
+        write_str_field(mut out, "name", st.name)
+        write_str_field(mut out, "request", st.request)
+        if st.request.len() == 0u64 {
+            write_str_field(mut out, "method", st.method)
+        }
+        write_str_field(mut out, "url", st.url)
+        write_str_field(mut out, "body", st.body)
+        if st.assert_status > 0u16 {
+            write_int_field(mut out, "assert_status", st.assert_status.to_u64())
+        }
+        write_str_field(mut out, "assert_path", st.assert_path)
+        write_str_field(mut out, "assert_contains", st.assert_contains)
+        if st.max_retries > 0u64 {
+            write_int_field(mut out, "max_retries", st.max_retries)
+        }
+        write_headers(mut out, "workflow.step.headers", st.headers.view_of(), true)
+        if st.extract.len() > 0u64 {
+            out.push_str("[workflow.step.extract]\n")
+            for x in st.extract {
+                toml.write_toml_key_seg(mut out, x.var_name)
+                out.push_str(" = ")
+                toml.write_toml_basic_str(mut out, if x.secret { "secret:${x.json_path}" } else { x.json_path.clone() })
+                out.push_byte(10u8)
+            }
+        }
+    }
 }
 
 /// Serializes a `Collection` back to clean `.coag.toml` text.
@@ -193,15 +266,18 @@ pub fn serialize_collection_toml(col: Collection) -> str {
             toml.write_toml_basic_str(mut out, req.body)
             out.push_byte(10u8)
         }
-        if req.headers.len() > 0u64 {
-            out.push_str("[request.headers]\n")
-            for h in req.headers {
-                toml.write_toml_key_seg(mut out, h.name)
-                out.push_str(" = ")
-                toml.write_toml_basic_str(mut out, h.value)
-                out.push_byte(10u8)
-            }
+        let defaults = RequestSpec {}
+        if req.timeout_ms != defaults.timeout_ms {
+            write_int_field(mut out, "timeout_ms", req.timeout_ms)
         }
+        if !req.follow_redirects {
+            out.push_str("follow_redirects = false\n")
+        }
+        write_headers(mut out, "request.headers", req.headers.view_of(), true)
+        write_headers(mut out, "request.disabled_headers", req.headers.view_of(), false)
+    }
+    for wf in col.workflows {
+        write_workflow(mut out, wf)
     }
 
     out.to_str() ?? ""
