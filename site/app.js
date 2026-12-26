@@ -365,11 +365,11 @@
     windows: 'COAGULA — Blood API Workbench (Direct3D 12)',
     linux: 'COAGULA — Blood API Workbench (Vulkan)'
   };
-  const windowsShot = { src: './workbench-preview.png', rss: '98.96 MiB RSS', note: 'actual live capture · 2002×1316 DPI-aware' };
+  const windowsShot = { src: './workbench-preview.png', rss: '98.96 MiB RSS', note: 'live capture of the previous version' };
   const osShots = {
-    macos: { src: './workbench-macos.png', rss: '78.51 MiB RSS', note: 'actual live capture · macOS 26 · Apple M4 Max' },
+    macos: { src: './workbench-macos.png', rss: '97.9 MiB RSS', note: 'rendered by the app · macOS 26 · Apple M4 Max' },
     windows: windowsShot,
-    linux: { ...windowsShot, note: 'Windows capture shown · Linux capture pending' }
+    linux: { ...windowsShot, note: 'previous Windows version shown · Linux capture pending' }
   };
   document.querySelectorAll('[data-os]').forEach((btn) => {
     btn.addEventListener('click', () => {

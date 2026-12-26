@@ -31,7 +31,7 @@ The sustained-load lead is for plain HTTP/1.1 with small responses. HTTPS uses a
 | **Short load burst** (`-n 2000 -c 32`) | 182,591 req/s · p50 0.162 ms | `oha 1.17`: 60,138 req/s · p50 0.531 ms | Too short to rank: runs ranged 62k–184k and 53k–91k |
 | **Sustained load** (`-n 100000 -c 32`) | **205,315 req/s** · p50 0.153 ms | `oha 1.17`: 149,210 req/s · p50 0.212 ms | **1.38× faster than `oha`** |
 
-`blood bench --samples 15`: `--shape` 23.44 µs/iter, path extraction 23.73 µs/iter, template + redaction 409.3 ns/iter.
+`blood bench --samples 15`: `--shape` 26.73 µs/iter, path extraction 27.75 µs/iter, template + redaction 429.3 ns/iter.
 
 ```sh
 blood build coagula.main -o target/coagula

@@ -14,7 +14,7 @@ macOS (Metal) first, then Windows (Direct3D 12), then Linux (Vulkan, not yet tes
 - Single HTTP GET: 4.60 ms median (1.41x faster than xh 0.26.3 at 6.47 ms)
 - Sustained HTTP load (`-n 100000 -c 32`): 205,315 req/s, p50 0.153 ms (1.38x faster than oha 1.17 at 149,210 req/s; plain HTTP/1.1, small responses)
 - CLI startup (`--version`): 4.11 ms median (xh is 1.15x faster at 3.58 ms)
-- GPU Desktop Workbench RSS: 78.51 MiB
+- GPU Desktop Workbench RSS: 97.9 MiB
 
 ## Key Numbers (Windows x86-64, Release -O3, Same-Machine Benchmarks)
 - Single all-in-one binary: 10.84 MiB (CLI + Direct3D 12 GPU Desktop UI + Truecolor TUI + 13-tool MCP + Load Bench + Race Hunter + Workflow Engine + WAL SQLite)
