@@ -20,6 +20,9 @@ pub struct RaceReport {
     pub success_2xx_count: u64,
     pub suspicious_multi_success: bool,
     pub classes: Vec<RaceOutcomeClass>,
+    /// Why the first request without a response failed.
+    @std.Json(omit_empty)
+    pub first_error: str = "",
 }
 
 priv struct RaceSample {
@@ -28,6 +31,7 @@ priv struct RaceSample {
     pub latency_ns: u64,
     pub normalized_sig: str,
     pub sample_body: str,
+    pub error: str = "",
 }
 
 priv fn bound_sample(raw: str, max_bytes: u64) -> str {
@@ -58,10 +62,14 @@ pub fn run_race(
     let t_wall_start = std.perf.now_ns()
 
     let samples = std.tasks.for_n_bounded<RaceSample>(n, n) { _i =>
+        let bad_request = ""
         let req_opt: Option<http.ClientRequest> = try {
             .Some(to_client_request(spec)?)
         } catch {
-            Error.InvalidHeader { .. } | Error.HttpFailed { .. } | Error.PolicyDenied { .. } => .None
+            e => {
+                bad_request = e.describe()
+                .None
+            }
         }
         // Synchronize all N workers right before issuing the HTTP call
         let _ = barrier.wait()
@@ -81,7 +89,7 @@ pub fn run_race(
                     sample_body: bound_sample(safe_text, 512u64),
                 }
             } catch {
-                http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
+                e => {
                     let t1 = std.perf.now_ns()
                     RaceSample {
                         ok: false,
@@ -89,6 +97,7 @@ pub fn run_race(
                         latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
                         normalized_sig: "",
                         sample_body: "",
+                        error: e.describe(),
                     }
                 }
             }
@@ -99,6 +108,7 @@ pub fn run_race(
                 latency_ns: 0u64,
                 normalized_sig: "",
                 sample_body: "",
+                error: bad_request,
             }
         }
     }
@@ -110,10 +120,14 @@ pub fn run_race(
     let class_sigs: Vec<str> = []
     let transport_errors: u64 = 0u64
     let success_2xx_count: u64 = 0u64
+    let first_error = ""
 
     for s in samples {
         if !s.ok {
             transport_errors += 1u64
+            if first_error.len() == 0u64 {
+                first_error = coagula.core.redact_secrets(s.error, implicit_secrets.view_of())
+            }
             continue
         }
         if s.status >= 200u16 && s.status < 300u16 {
@@ -156,5 +170,6 @@ pub fn run_race(
         success_2xx_count,
         suspicious_multi_success: suspicious,
         classes,
+        first_error,
     }
 }

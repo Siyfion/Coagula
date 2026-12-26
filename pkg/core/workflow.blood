@@ -1,6 +1,7 @@
 namespace coagula.core
 
 @derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct WorkflowExtract {
     pub var_name: str,
     pub json_path: str,
@@ -8,8 +9,9 @@ pub struct WorkflowExtract {
 }
 
 @derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct WorkflowStep {
-    pub name: str,
+    pub name: str = "",
     /// Optional saved request name in a `.coag.toml` collection.
     pub request: str = "",
     /// Optional inline HTTP method + URL + headers + body when not referencing a saved request.

@@ -113,7 +113,7 @@ test "mcp enforces SSRF blocking, strict methods, extract hints, and graphql err
             assert false
         }
 
-        // 4. GraphQL 200 OK with errors array surfaces graphql_errors_present=true
+        // 4. GraphQL 200 OK with errors array surfaces graphql_errors
         let gql_msg = "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_graphql\",\"arguments\":{\"url\":\"https://api.example.com/graphql\",\"query\":\"{ foo }\"}}}"
         let gb: [u8] = gql_msg
         if session.feed(gb) is .Some(.CallTool { call }) {
@@ -121,7 +121,7 @@ test "mcp enforces SSRF blocking, strict methods, extract hints, and graphql err
             assert !res.is_error()
             match res.content[0] {
                 .Text { text } => {
-                    assert text.contains("\"graphql_errors_present\":true")
+                    assert text.contains("\"graphql_errors\":\"")
                     assert text.contains("Field foo does not exist")
                 }
                 _ => assert false

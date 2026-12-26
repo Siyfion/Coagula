@@ -51,7 +51,7 @@ pub enum PolicyError {
     InvalidPolicy { message: str },
 }
 
-priv fn join_comma(items: [str]) -> str {
+pub fn join_comma(items: [str]) -> str {
     let out = std.bytes.Bytes.with_capacity(64u64)
     for i in 0..items.len() {
         if i > 0u64 {
@@ -346,7 +346,7 @@ pub fn check_policy_request(
     let host = check_policy_url(policy, spec.url)?
     for var_name in used_env_vars {
         for rule in policy.secret_rules {
-            if rule.env_var == var_name && rule.allowed_hosts.len() > 0u64 {
+            if rule.env_var == var_name {
                 let ok = for pat in rule.allowed_hosts {
                     if host_matches_pattern(host, pat) {
                         break true

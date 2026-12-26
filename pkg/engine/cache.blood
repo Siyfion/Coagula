@@ -9,7 +9,7 @@ pub struct CachedResponseMeta {
     pub is_binary: bool,
 }
 
-priv struct CachedEntry {
+pub struct CachedEntry {
     pub id: str,
     pub response: coagula.core.ResponseData,
 }
@@ -18,7 +18,7 @@ priv struct CachedEntry {
 /// inspect, search, slice, or batch-extract fields offline (`coagula_inspect`)
 /// without paying repeated network round-trips or mutating APIs twice.
 pub struct ResponseCache {
-    priv entries: Vec<CachedEntry> = [],
+    pub entries: Vec<CachedEntry> = [],
     priv next_seq: u64 = 1u64,
     priv max_entries: u64 = 16u64,
     priv max_total_bytes: u64 = 67108864u64,
@@ -41,46 +41,41 @@ priv fn cache_total_bytes(entries: [CachedEntry]) -> u64 {
     total
 }
 
-pub fn ResponseCache.store(mut c: ResponseCache, response: coagula.core.ResponseData) -> str {
+/// Keeps `response` and returns its id, dropping the oldest entries once a limit is passed.
+pub fn ResponseCache.store(mut c: ResponseCache, move response: coagula.core.ResponseData) -> str {
     let id = "resp_${c.next_seq}"
     c.next_seq += 1u64
-    c.entries.push(CachedEntry { id: id.clone(), response: response.clone() })
-    let drop_count: u64 = 0u64
-    let cur_len = c.entries.len()
-    if cur_len > c.max_entries {
-        drop_count = cur_len - c.max_entries
-    }
-    let total = cache_total_bytes(c.entries[drop_count..cur_len])
-    while drop_count + 1u64 < cur_len && total > c.max_total_bytes {
-        total -= c.entries[drop_count].response.body.len()
-        drop_count += 1u64
-    }
-    if drop_count > 0u64 {
-        let kept: Vec<CachedEntry> = Vec.with_capacity<CachedEntry>(cur_len - drop_count)
-        for i in drop_count..cur_len {
-            kept.push(CachedEntry {
-                id: c.entries[i].id.clone(),
-                response: c.entries[i].response.clone(),
-            })
-        }
-        c.entries = kept
+    c.entries.push(CachedEntry { id: id.clone(), response })
+    let total = cache_total_bytes(c.entries.view_of())
+    while c.entries.len() > 1u64 && (c.entries.len() > c.max_entries || total > c.max_total_bytes) {
+        let old = try { c.entries.remove(0u64)? } catch { std.NotFound { .. } => break }
+        total -= old.response.body.len()
     }
     id
 }
 
-pub fn ResponseCache.get(c: ResponseCache, id: str) -> Option<coagula.core.ResponseData> {
-    if c.entries.len() == 0u64 {
-        return .None
+/// Position in `entries` of the response named `id`; empty or `latest` means the newest.
+pub fn ResponseCache.index_of(c: ResponseCache, id: str) -> Option<u64> {
+    let n = c.entries.len()
+    if n > 0u64 && (id.len() == 0u64 || id == "latest") {
+        return .Some(n - 1u64)
     }
-    if id.len() == 0u64 || id == "latest" {
-        return .Some(c.entries[c.entries.len() - 1u64].response.clone())
-    }
-    for e in c.entries {
-        if e.id == id {
-            return .Some(e.response.clone())
+    for i in 0..n {
+        if c.entries[i].id == id {
+            return .Some(i)
         }
     }
     .None
+}
+
+/// Whether `id` was handed out earlier and has since been dropped to make room.
+pub fn ResponseCache.was_dropped(c: ResponseCache, id: str) -> bool {
+    if !id.starts_with("resp_") || c.index_of(id) is .Some(_) {
+        return false
+    }
+    let b: [u8] = id
+    let seq = std.num.parse_u64(std.text.from_utf8_slice(b[5..b.len()]) ?? "") ?? 0u64
+    seq > 0u64 && seq < c.next_seq
 }
 
 pub fn ResponseCache.list(c: ResponseCache) -> Vec<CachedResponseMeta> {
@@ -97,36 +92,48 @@ pub fn ResponseCache.list(c: ResponseCache) -> Vec<CachedResponseMeta> {
     out
 }
 
-/// Case-insensitive line search over a cached response body, returning up to `max_hits`
-/// formatted `line_no: snippet` entries.
-pub fn search_response_lines(body: str, pattern: str, max_hits: u64 = 25u64) -> Vec<str> {
-    let out: Vec<str> = []
-    if pattern.len() == 0u64 {
-        return out
-    }
-    let needle = coagula.core.ascii_lower(pattern)
-    let line_no: u64 = 0u64
-    for line in body.lines() {
-        line_no += 1u64
-        if coagula.core.ascii_contains_ignore_case(line, needle) {
-            let trimmed = if line.len() > 240u64 {
-                let lb: [u8] = line
-                let cut = 240u64
-                while cut > 0u64 && (lb[cut] & 192u8) == 128u8 {
-                    cut -= 1u64
-                }
-                let head = std.text.from_utf8_slice(lb[0..cut]) ?? ""
-                "$head..."
-            } else {
-                line.clone()
+@derive(Eq, Show, std.Json)
+pub struct SearchHit {
+    /// Byte position of the match, usable as the offset of a slice.
+    pub offset: u64,
+    pub text: str,
+}
+
+@derive(Eq, Show)
+pub struct SearchHits {
+    pub hits: Vec<SearchHit>,
+    pub total: u64,
+}
+
+const HIT_CONTEXT: u64 = 60u64
+
+/// Case-insensitive search over a cached body. Minified JSON is a single line, so each match comes
+/// with the text around it and its byte offset rather than a line number.
+pub fn search_response(body: str, pattern: str, max_hits: u64 = 25u64) -> SearchHits {
+    let hits: Vec<SearchHit> = []
+    let total: u64 = 0u64
+    let b: [u8] = body
+    let from: u64 = 0u64
+    while pattern.len() > 0u64 && from + pattern.len() <= b.len() {
+        let at = try { std.text.find_fold_from(body, pattern, from)? } catch { std.NotFound { .. } => break }
+        total += 1u64
+        if hits.len() < max_hits {
+            let start = if at > HIT_CONTEXT { at - HIT_CONTEXT } else { 0u64 }
+            while start < at && (b[start] & 192u8) == 128u8 {
+                start += 1u64
             }
-            out.push("L$line_no: $trimmed")
-            if out.len() >= max_hits {
-                break
+            let end = at + pattern.len() + HIT_CONTEXT
+            if end > b.len() {
+                end = b.len()
             }
+            while end < b.len() && (b[end] & 192u8) == 128u8 {
+                end += 1u64
+            }
+            hits.push(SearchHit { offset: at, text: (std.text.from_utf8_slice(b[start..end]) ?? "").trim() })
         }
+        from = at + pattern.len()
     }
-    out
+    SearchHits { hits, total }
 }
 
 /// Returns a UTF-8-safe byte window `(slice, has_more)` from a cached response body.
