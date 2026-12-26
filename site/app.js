@@ -152,42 +152,42 @@
     json: {
       title: '20 MiB JSON (150,000 records) — typed schema extraction',
       sub: 'lower is faster · end-to-end incl. process startup & file read',
-      note: 'Coagula walks raw [u8] bytes in a single pass (979 MiB/s) and peaks at 28.8 MiB RSS vs 200 MiB for jq.',
-      badge: '9.2× jq',
+      note: 'Coagula walks raw [u8] bytes in a single pass (1.9 GiB/s), splits long arrays across cores, and peaks at 29.9 MiB RSS vs 200 MiB for jq.',
+      badge: '19× jq',
       rows: [
-        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 11, val: '19.88 ms', sub: '979 MiB/s · 1.00×', winner: true },
-        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 100, val: '182.16 ms', sub: '9.2× slower' },
+        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 5, val: '9.86 ms', sub: '1.9 GiB/s · 1.00×', winner: true },
+        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 100, val: '189.70 ms', sub: '19.2× slower' },
       ]
     },
     load: {
       title: 'Sustained HTTP load (100,000 requests · concurrency 32)',
       sub: 'higher req/s is better · median of 5 interleaved rounds · same local server',
-      note: 'oha is 1.70× faster under sustained load on macOS. The Coagula bench ships in the same binary as everything else.',
-      badge: '89k/s',
+      note: '1.38× faster than oha on plain HTTP/1.1 with small responses. The Coagula bench ships in the same binary as everything else.',
+      badge: '205k/s',
       rows: [
-        { name: 'oha 1.17.0', meta: 'Rust · Tokio / Hyper', pct: 100, val: '151,226 req/s', sub: 'p50 0.209 ms · 100k/100k ok' },
-        { name: 'coagula bench', meta: 'Blood · 8 sharded reactors', pct: 59, val: '88,745 req/s', sub: 'p50 0.275 ms · 100k/100k ok', winner: true },
+        { name: 'coagula bench', meta: 'Blood · 8 sharded event loops', pct: 100, val: '205,315 req/s', sub: 'p50 0.153 ms · 100k/100k ok', winner: true },
+        { name: 'oha 1.17.0', meta: 'Rust · Tokio / Hyper', pct: 73, val: '149,210 req/s', sub: 'p50 0.212 ms · 100k/100k ok' },
       ]
     },
     get: {
       title: 'Single live local HTTP GET (31 interleaved rounds)',
       sub: 'lower is faster · full process spawn + connect + response',
       note: 'Routed through lightweight http.ClientFetch (no thread pool or reactor spin-up). 1.41× faster than Rust xh.',
-      badge: '4.33 ms',
+      badge: '4.60 ms',
       rows: [
-        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 65, val: '4.33 ms', sub: 'min 4.06 ms · 1.41× vs xh', winner: true },
-        { name: 'xh 0.26.3', meta: 'Rust · HTTP CLI only', pct: 91, val: '6.09 ms', sub: 'min 5.84 ms' },
-        { name: 'curl 8.7.1', meta: 'C · macOS system build', pct: 100, val: '6.70 ms', sub: 'min 6.37 ms' },
+        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 68, val: '4.60 ms', sub: 'min 4.23 ms · 1.41× vs xh', winner: true },
+        { name: 'xh 0.26.3', meta: 'Rust · HTTP CLI only', pct: 96, val: '6.47 ms', sub: 'min 5.60 ms' },
+        { name: 'curl 8.7.1', meta: 'C · macOS system build', pct: 100, val: '6.77 ms', sub: 'min 5.81 ms' },
       ]
     },
     size: {
       title: 'All-in-one binary footprint vs separate tools',
       sub: 'smaller is better · release -O3 binaries on disk',
-      note: 'CLI + Metal GPU UI + TUI + 13-tool MCP + Bench + Race + Workflow + SQLite in 10.27 MiB (44% smaller than xh+oha+jq alone).',
-      badge: '10.3 MiB',
+      note: 'CLI + Metal GPU UI + TUI + 13-tool MCP + Bench + Race + Workflow + SQLite in 10.53 MiB (43% smaller than xh+oha+jq alone).',
+      badge: '10.5 MiB',
       rows: [
-        { name: 'coagula', meta: 'GUI + TUI + CLI + MCP + Bench + SQLite', pct: 56, val: '10.27 MiB', sub: '44% smaller than CLI stack', winner: true },
-        { name: 'xh + oha + jq', meta: '3 separate Rust/C CLI tools (no GUI/MCP)', pct: 100, val: '18.49 MiB', sub: '1.80× larger · still no UI' },
+        { name: 'coagula', meta: 'GUI + TUI + CLI + MCP + Bench + SQLite', pct: 57, val: '10.53 MiB', sub: '43% smaller than CLI stack', winner: true },
+        { name: 'xh + oha + jq', meta: '3 separate Rust/C CLI tools (no GUI/MCP)', pct: 100, val: '18.49 MiB', sub: '1.76× larger · still no UI' },
       ]
     }
   };
@@ -207,7 +207,7 @@
     load: {
       title: 'Concurrent HTTP load (2,000 requests · concurrency 32)',
       sub: 'higher req/s is better · 3 interleaved rounds · same local server',
-      note: '8 lock-free sharded ClientReactorCore workers beat Rust oha on p50 (63 µs vs 94 µs) and throughput. Warm 10k sweep: 360,124 req/s.',
+      note: '8 lock-free sharded ClientReactorCore workers: 33% lower p50 than Rust oha (63 µs vs 94 µs), level on throughput in this short burst. Warm 10k sweep: 360,124 req/s.',
       badge: '174k/s',
       rows: [
         { name: 'coagula bench', meta: 'Blood · 8 sharded reactors', pct: 100, val: '174,082 req/s', sub: 'p50 0.063 ms · 2000/2000 ok', winner: true },
@@ -300,7 +300,7 @@
   const shapeViews = {
     shape: {
       title: 'coagula shape payload-20mb.json',
-      sub: '312 bytes · scanned 19.46 MiB in 19.88 ms (979 MiB/s)',
+      sub: '312 bytes · scanned 19.46 MiB in 9.86 ms (1.9 GiB/s)',
       html: [
         `<span class="source-row"><span class="tk-m">{</span><span class="source-note">single-pass byte scanner · 0 DOM allocations</span></span>`,
         `<span class="source-row">  <span class="tk-k">"service"</span>: <span class="tk-s">str ("coagula-bench")</span></span>`,
@@ -392,15 +392,15 @@
     if (mode === 'bench') {
       // One real macOS (M4 Max) run.
       const buckets = [
-        { lbl: '<= 146 µs', pct: 1, n: 122 },
-        { lbl: '<= 244 µs', pct: 84, n: 33317 },
-        { lbl: '<= 341 µs', pct: 100, n: 39895 },
-        { lbl: '<= 439 µs', pct: 34, n: 13449 },
-        { lbl: '<= 537 µs', pct: 29, n: 11433 },
-        { lbl: '<= 635 µs', pct: 1, n: 545 },
-        { lbl: '<= 732 µs', pct: 1, n: 75 },
-        { lbl: '<= 830 µs', pct: 1, n: 164 },
-        { lbl: '>  830 µs', pct: 3, n: 1000, tail: true },
+        { lbl: '<= 129 µs', pct: 3, n: 979 },
+        { lbl: '<= 140 µs', pct: 40, n: 12133 },
+        { lbl: '<= 150 µs', pct: 100, n: 30304 },
+        { lbl: '<= 161 µs', pct: 94, n: 28480 },
+        { lbl: '<= 171 µs', pct: 55, n: 16808 },
+        { lbl: '<= 182 µs', pct: 21, n: 6416 },
+        { lbl: '<= 192 µs', pct: 9, n: 2724 },
+        { lbl: '<= 203 µs', pct: 4, n: 1157 },
+        { lbl: '>  203 µs', pct: 3, n: 999, tail: true },
       ];
       concStage.innerHTML = `
         <div class="stage-head">
@@ -408,12 +408,12 @@
           <button type="button" class="action-btn" id="rerun-bench">re-run animation</button>
         </div>
         <div class="kpi-strip">
-          <div class="kpi-box"><small>throughput</small><strong class="red">85,778 req/s</strong></div>
-          <div class="kpi-box"><small>p50 median</small><strong>0.272 ms</strong></div>
-          <div class="kpi-box"><small>p99 tail</small><strong class="red">0.830 ms</strong></div>
+          <div class="kpi-box"><small>throughput</small><strong class="red">206,256 req/s</strong></div>
+          <div class="kpi-box"><small>p50 median</small><strong>0.152 ms</strong></div>
+          <div class="kpi-box"><small>p99 tail</small><strong class="red">0.203 ms</strong></div>
           <div class="kpi-box"><small>2xx / total</small><strong class="ok">100k / 100k</strong></div>
         </div>
-        <div class="stage-sub" style="margin-bottom:10px">p99-capped latency histogram (8 sharded lock-free ClientReactorCore workers)</div>
+        <div class="stage-sub" style="margin-bottom:10px">p99-capped latency histogram (8 sharded event loops)</div>
         ${buckets.map((b) => `
           <div class="hist-row">
             <span style="color:${b.tail ? 'var(--bs-warn)' : 'var(--bs-muted)'}">${b.lbl}</span>

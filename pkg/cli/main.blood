@@ -658,7 +658,7 @@ priv fn cmd_import(args: [str]) -> u8 needs { std.sys.Stdio } {
             as_toml = true
         } else if args[i] == "--json" {
             as_toml = false
-        } else {
+        } else if args[i] != "--no-color" {
             std.sys.Stdio.eprintln("coagula: unknown flag '${args[i]}'")
             return 2u8
         }
@@ -701,7 +701,7 @@ priv fn cmd_shape(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.task
             if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '--max-bytes' requires a number"); return 2u8 }
             i += 1u64
             max_bytes = std.num.parse_u64(args[i]) ?? 0u64
-        } else {
+        } else if args[i] != "--no-color" {
             std.sys.Stdio.eprintln("coagula: unknown flag '${args[i]}'")
             return 2u8
         }
@@ -762,7 +762,7 @@ priv fn cmd_history(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             limit = std.num.parse_i64(args[i]) ?? 20i64
         } else if a == "--json" {
             as_json = true
-        } else {
+        } else if a != "--no-color" {
             std.sys.Stdio.eprintln("coagula: unknown flag '$a'")
             return 2u8
         }
@@ -860,6 +860,7 @@ priv fn cmd_workflow(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio, s
         match a {
             "--env" => env_name = args.value(a)?
             "--json" => as_json = true
+            "--no-color" => ()
             _ => fail unknown_flag(a)
         }
     }

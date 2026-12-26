@@ -44,3 +44,22 @@ url = "{{BASE_URL}}/uuid"
 description = "Generate a fresh UUID (great for Parallel Diff & Bench)"
 [request.headers]
 Accept = "application/json"
+
+[[workflow]]
+name = "smoke_flow"
+description = "Fetch an id, send it back, and check that it arrived"
+
+[[workflow.step]]
+name = "get_id"
+request = "random_uuid"
+assert_status = 200
+[workflow.step.extract]
+ORDER_ID = "uuid"
+
+[[workflow.step]]
+name = "post_order"
+method = "POST"
+url = "{{BASE_URL}}/post"
+body = "{\"order\":\"{{ORDER_ID}}\"}"
+assert_status = 200
+assert_path = "json.order"
