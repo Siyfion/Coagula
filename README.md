@@ -2,6 +2,8 @@
 
 **Native Blood API Workbench, Sharded Concurrent Load/Race/Diff Engine, `curl`-Ergonomic CLI & 13-Tool MCP Server.**
 
+**Website:** https://coagula.dev · **Agent Docs:** https://coagula.dev/llms.txt
+
 Obsidian black & arterial crimson. Zero Electron. Zero GC pauses. Zero third-party dependency sprawl. Built 100% in **Blood (`v0.0.23`)** using Blood's first-party ecosystem (`http`, `http.tls`, `mcp`, `mcp.stdio`, `ui`, `ui.app`, `tui`, `terminal`, `sql`, `sql.sqlite`/`bsqlite`, `toml`, `diff`, `syntax`, `fuzzy`).
 
 ![Coagula GPU Desktop Workbench](docs/workbench-preview.png)
