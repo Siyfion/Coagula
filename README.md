@@ -6,13 +6,38 @@
 
 Obsidian black & arterial crimson. Zero Electron. Zero GC pauses. Zero third-party dependency sprawl. Built 100% in **Blood (`v0.0.23`)** using Blood's first-party ecosystem (`http`, `http.tls`, `mcp`, `mcp.stdio`, `ui`, `ui.app`, `tui`, `terminal`, `sql`, `sql.sqlite`/`bsqlite`, `toml`, `diff`, `syntax`, `fuzzy`).
 
-![Coagula GPU Desktop Workbench](docs/workbench-preview.png)
+![Coagula GPU Desktop Workbench on macOS](docs/workbench-macos.png)
+
+**Platforms:** macOS (Metal) first, then Windows (Direct3D 12), then Linux (Vulkan, not yet tested).
 
 > **Note:** Blood's `pkg/tls` / `std.crypto` are early pre-alpha and unaudited. Treat Coagula as a developer & local/staging API workbench rather than an audited production security boundary.
 
 ---
 
-## Measured Benchmarks (Windows x86-64, Release `-O3`)
+## Measured Benchmarks
+
+### macOS arm64 (Apple M4 Max, macOS 26.7, Release `-O3`)
+
+Medians from [`bench/compare_rivals.py`](bench/compare_rivals.py). Not comparable with the Windows table below: different hardware, and a small C fixture server instead of .NET `HttpListener`.
+
+| Workload | Coagula | Rivals (Same Machine) | Result |
+|---|---:|---:|---|
+| **Single all-in-one binary** | **10.27 MiB** | `xh` 8.59 + `oha` 9.10 + `jq` 0.80 = **18.49 MiB** | **44% smaller** than all three combined |
+| **20 MiB JSON schema** (150k records) | **19.88 ms** (28.8 MiB RSS) | `jq 1.8.2`: `182.16 ms` (200.0 MiB RSS) | **9.2× faster than `jq`** |
+| **Single local HTTP GET** | **4.33 ms** | `xh 0.26.3`: `6.09 ms` · system `curl 8.7.1`: `6.70 ms` | **1.41× faster than `xh`** |
+| **CLI startup (`--version`)** | 4.00 ms | `xh`: **`3.48 ms`** · `curl`: `6.53 ms` | `xh` is 1.15× faster |
+| **Short load burst** (`-n 2000 -c 32`) | 87,035 req/s · p50 0.285 ms | `oha 1.17`: 70,853 req/s · p50 0.246 ms | Noisy: individual `oha` runs ranged 51k–139k |
+| **Sustained load** (`-n 100000 -c 32`) | 88,745 req/s · p50 0.275 ms | `oha 1.17`: **151,226 req/s** · p50 0.209 ms | **`oha` is 1.70× faster** |
+
+`blood bench --samples 15`: `--shape` 23.44 µs/iter, path extraction 23.73 µs/iter, template + redaction 409.3 ns/iter.
+
+```sh
+blood build coagula.main -o target/coagula
+# put the xh, oha and jq macOS binaries in bench/rivals/
+python3 bench/compare_rivals.py
+```
+
+### Windows x86-64 (Release `-O3`)
 
 Head-to-head against portable native rivals on the same machine via [`bench/compare_rivals.ps1`](bench/compare_rivals.ps1):
 
@@ -39,64 +64,66 @@ powershell -ExecutionPolicy Bypass -File bench\compare_rivals.ps1 -CoagulaExe .\
 
 ### Build & Verify
 
-```powershell
+```sh
 blood check
 blood lint
 blood test
-blood build coagula.main -o coagula.exe
+blood build coagula.main -o coagula
 ```
+
+On Windows, build with `-o coagula.exe` and run `.\coagula.exe` in place of `./coagula`.
 
 ### `curl`-Ergonomic CLI & Agent-Native Modes
 
-```powershell
+```sh
 # Ad-hoc HTTP/HTTPS request with pretty JSON output
-.\coagula.exe GET https://api.github.com/repos/anomalyco/blood
+./coagula GET https://api.github.com/repos/anomalyco/blood
 
 # Ultra-token-efficient single-pass zero-DOM JSON schema (--shape)
-.\coagula.exe GET https://api.github.com/repos/anomalyco/blood --shape
+./coagula GET https://api.github.com/repos/anomalyco/blood --shape
 
 # Fast path extraction without jq (supports [-1], [*], [a:b], sibling key hints on miss)
-.\coagula.exe GET https://api.github.com/repos/anomalyco/blood --extract "full_name"
+./coagula GET https://api.github.com/repos/anomalyco/blood --extract "full_name"
 
 # GraphQL query/mutation (GitLab, GitHub, Linear, etc.)
-.\coagula.exe graphql https://gitlab.com/api/graphql @query.graphql --shape
+./coagula graphql https://gitlab.com/api/graphql @query.graphql --shape
 
 # Execute a named request from a Git-friendly .coag.toml collection (auto-redacts secrets)
-.\coagula.exe run collections\public_apis.coag.toml github_blood_repo --env public --shape --save-history
+./coagula run collections/public_apis.coag.toml github_blood_repo --env public --shape --save-history
 
 # Sharded lock-free concurrent load test with p99-capped latency histogram
-.\coagula.exe bench http://127.0.0.1:8787/v1/status -n 2000 -c 32
+./coagula bench http://127.0.0.1:8787/v1/status -n 2000 -c 32
 
 # Barrier-synchronized race condition / idempotency hunter (std.sync.Barrier)
-.\coagula.exe race http://127.0.0.1:8787/v1/coupons/redeem -n 16 -X POST
+./coagula race http://127.0.0.1:8787/v1/coupons/redeem -n 16 -X POST
 
 # Parallel staging-vs-prod structural JSON diff (supports -H headers & --ignore volatile keys)
-.\coagula.exe diff http://127.0.0.1:8787/v1/status http://127.0.0.1:8787/v2/status --left-label v1 --right-label v2 --ignore timestamp
+./coagula diff http://127.0.0.1:8787/v1/status http://127.0.0.1:8787/v2/status --left-label v1 --right-label v2 --ignore timestamp
 
 # Run multi-step declarative workflows (extract & chain secret tokens in-engine)
-.\coagula.exe workflow collections\demo.coag.toml smoke_flow
+./coagula workflow collections/demo.coag.toml smoke_flow
 
-# Scan any massive local JSON file at ~850 MiB/s (zero DOM allocation)
-.\coagula.exe shape .\huge-payload.json
+# Scan any massive local JSON file at ~980 MiB/s (zero DOM allocation)
+./coagula shape ./huge-payload.json
 
 # Convert a curl command to .coag.toml
-.\coagula.exe import curl 'curl -X POST https://api.example.com/v1/events -H "Authorization: Bearer tok" --json "{\"ok\":true}"' --toml
+./coagula import curl 'curl -X POST https://api.example.com/v1/events -H "Authorization: Bearer tok" --json "{\"ok\":true}"' --toml
 
 # Search shared WAL SQLite history across CLI, MCP, and Desktop UI
-.\coagula.exe history --search github --limit 20
+./coagula history --search github --limit 20
 ```
 
 ### Native GPU Desktop & Terminal Workbenches (`pkg/ui` & `pkg/tui`)
 
-```powershell
-# Native GPU Desktop Workbench (Direct3D 12 / Metal / Vulkan)
-.\coagula.exe ui collections\public_apis.coag.toml
+```sh
+# Native GPU Desktop Workbench (Metal / Direct3D 12 / Vulkan)
+./coagula ui collections/public_apis.coag.toml
 
 # Interactive Terminal Workbench (Truecolor TUI)
-.\coagula.exe tui collections\public_apis.coag.toml
+./coagula tui collections/public_apis.coag.toml
 ```
 
-Desktop highlights: flush obsidian hairline layout, per-request state & response snapshots, dirty indicators + `Save (Ctrl+S)` preserving `"env:VAR"` references, `Ctrl+Enter` Send, `Ctrl+K` fuzzy command palette, `Ctrl+1..6` tabs, 1-click method picker, resolved `{{VAR}}` preview, bidirectional `Params` + toggleable `Headers`, auto-populated `GraphQL` composer, configurable `Load Bench`, tokenized JSON coloring, inline `Extract` + `Find`, and shared SQLite `History` sidebar.
+Desktop highlights: flush obsidian hairline layout, per-request state & response snapshots, dirty indicators + `Save (⌘S)` preserving `"env:VAR"` references, `⌘Enter` Send, `⌘K` fuzzy command palette, `⌘1..6` tabs (`Ctrl` on Windows/Linux), 1-click method picker, resolved `{{VAR}}` preview, bidirectional `Params` + toggleable `Headers`, auto-populated `GraphQL` composer, configurable `Load Bench`, tokenized JSON coloring, inline `Extract` + `Find`, and shared SQLite `History` sidebar.
 
 ### Native Policy-Enforced MCP Server (`coagula mcp`)
 
@@ -106,7 +133,7 @@ Add Coagula to any MCP-compatible coding agent (see [`mcp.example.json`](mcp.exa
 {
   "mcpServers": {
     "coagula": {
-      "command": "<PATH_TO_COAGULA>/coagula.exe",
+      "command": "<PATH_TO_COAGULA>/coagula",
       "args": ["mcp", "--policy", "<PATH_TO_COAGULA>/coagula-policy.toml"]
     }
   }
@@ -141,4 +168,4 @@ By default, `coagula mcp` enforces SSRF & cloud IMDS protection (`169.254.169.25
 | `pkg/mcp` (`coagula.mcp`) | 13-tool policy-governed native stdio MCP server (`mcp` + `mcp.stdio`) |
 | `pkg/tui` (`coagula.tui`) | Obsidian & Arterial Crimson interactive terminal workbench (`tui` + `terminal`) |
 | `pkg/ui` (`coagula.ui`) | Obsidian & Arterial Crimson native GPU desktop workbench (`ui` + `ui.app` + `fuzzy`) |
-| `pkg/cli` (`coagula`) | Unified `coagula.exe` binary with subcommand-isolated service layers |
+| `pkg/cli` (`coagula`) | Unified `coagula` binary with subcommand-isolated service layers |

@@ -639,9 +639,8 @@ mark.ink-stamp.v4::before { filter: url(#bs-stamp-ink-4); }
 }
 
 .ui-window[data-os="windows"] .traffic-lights { display: none; }
-.ui-window[data-os="macos"] .tl.r { background: #ff5f56; }
-.ui-window[data-os="macos"] .tl.y { background: #ffbd2e; }
-.ui-window[data-os="macos"] .tl.g { background: #27c93f; }
+/* The macOS capture already includes the real titlebar buttons. */
+.ui-window[data-os="macos"] .traffic-lights { display: none; }
 .ui-window[data-os="linux"] .tl.r { background: #4a4a55; }
 .ui-window[data-os="linux"] .tl.y { background: #4a4a55; }
 .ui-window[data-os="linux"] .tl.g { background: #dc1f3a; }
