@@ -16,13 +16,14 @@ macOS (Metal) first, then Windows (Direct3D 12), then Linux (Vulkan, not yet tes
 - CLI startup (`--version`): 4.11 ms median (xh is 1.15x faster at 3.58 ms)
 - GPU Desktop Workbench RSS: 97.9 MiB
 
-## Key Numbers (Windows x86-64, Release -O3, Same-Machine Benchmarks)
-- Single all-in-one binary: 10.84 MiB (CLI + Direct3D 12 GPU Desktop UI + Truecolor TUI + 13-tool MCP + Load Bench + Race Hunter + Workflow Engine + WAL SQLite)
-- 20 MiB JSON (150,000 objects) `--shape`: 22.91 ms (849.3 MiB/s) — 16.2x faster than C jq 1.8.2 (370.49 ms), 110.9x faster than PowerShell (2,540.12 ms)
-- Concurrent HTTP load (`-n 2000 -c 32`): 174,082.5 req/s, p50 0.063 ms, p99 3.808 ms (Rust oha 1.17: 172,330.6 req/s, p50 0.094 ms; a short burst; warm 10k sweep peaked at 360,124 req/s)
-- Single HTTP GET: 8.12 ms median (1.34x faster than Rust xh 0.26.3 at 10.91 ms)
-- CLI cold startup (`--version`): 6.95 ms median (1.19x faster than Rust xh at 8.26 ms)
-- GPU Desktop Workbench RSS: 98.96 MiB (CLI micro-benches: ~3.8 MiB RSS)
+## Key Numbers (Windows x86-64, Intel Core i9-14900K, Windows 11 Pro, Release -O3, Same-Machine Benchmarks)
+- Single all-in-one binary: 11.13 MiB (xh + oha + jq combined: 18.70 MiB; 40% smaller)
+- 20 MiB JSON (150,000 objects) `--shape`: 15.39 ms (1,264.3 MiB/s) — 24.0x faster than C jq 1.8.2 (369.24 ms), 163.0x faster than PowerShell (2,507.99 ms)
+- Short HTTP load burst (`-n 2000 -c 32`, 11 interleaved rounds): 367,721 req/s, p50 0.030 ms, p99 1.081 ms (Rust oha 1.17: 267,455 req/s, p50 0.058 ms, p99 1.491 ms; 1.37x faster)
+- Sustained HTTP load (`-n 100000 -c 32`, 5 interleaved rounds): 689,807 req/s, p50 0.031 ms, p99 0.091 ms (Rust oha 1.17: 433,936 req/s, p50 0.063 ms, p99 0.217 ms; 1.59x faster; plain HTTP/1.1, small responses)
+- Single HTTP GET (31 interleaved rounds): 8.70 ms median (1.31x faster than Rust xh 0.26.3 at 11.44 ms)
+- CLI cold startup (`--version`, 31 interleaved rounds): 7.03 ms median (1.21x faster than Rust xh at 8.50 ms)
+- GPU Desktop Workbench RSS: 106.23 MiB WorkingSet (CLI micro-benches: ~3.8-3.9 MiB RSS)
 
 ## CLI Commands
 - `coagula <METHOD> <URL> [-H 'K: V'] [-d body] [--json|--shape|--extract PATH] [--no-redirects] [--save-history]`

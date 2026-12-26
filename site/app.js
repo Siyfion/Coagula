@@ -195,46 +195,44 @@
   const windowsBench = {
     json: {
       title: '20 MiB JSON (150,000 records) — typed schema extraction',
-      sub: 'lower is faster · end-to-end incl. process startup & file read',
-      note: 'Coagula walks raw [u8] bytes in a single pass with zero DOM allocation (849.3 MiB/s).',
-      badge: '16.2× jq',
+      sub: 'lower is faster · 11 interleaved rounds · end-to-end incl. startup & file read',
+      note: 'Single-pass byte scanner splits long arrays across cores (1,264.3 MiB/s) — 24.0× faster than C jq 1.8.2 on i9-14900K.',
+      badge: '24.0× jq',
       rows: [
-        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 6, val: '22.91 ms', sub: '849.3 MiB/s · 1.00×', winner: true },
-        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 46, val: '370.49 ms', sub: '16.2× slower' },
-        { name: 'PowerShell JSON', meta: '.NET ConvertFrom-Json', pct: 100, val: '2,540.12 ms', sub: '110.9× slower' },
+        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 4, val: '15.39 ms', sub: '1,264.3 MiB/s · 1.00×', winner: true },
+        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 15, val: '369.24 ms', sub: '24.0× slower' },
+        { name: 'PowerShell JSON', meta: '.NET ConvertFrom-Json', pct: 100, val: '2,507.99 ms', sub: '163.0× slower' },
       ]
     },
     load: {
-      title: 'Concurrent HTTP load (2,000 requests · concurrency 32)',
-      sub: 'higher req/s is better · 3 interleaved rounds · same local server',
-      note: '8 lock-free sharded ClientReactorCore workers: 33% lower p50 than Rust oha (63 µs vs 94 µs), level on throughput in this short burst. Warm 10k sweep: 360,124 req/s.',
-      badge: '174k/s',
+      title: 'Sustained HTTP load (100,000 requests · concurrency 32)',
+      sub: 'higher req/s is better · median of 5 interleaved rounds · same local_server.c fixture',
+      note: 'Non-blocking HTTP/1.1 load engine across 8 sharded loops: 1.59× faster than Rust oha 1.17.0 with 2.0× lower p50 (31 µs vs 63 µs) and 2.4× lower p99 (91 µs vs 217 µs).',
+      badge: '690k/s',
       rows: [
-        { name: 'coagula bench', meta: 'Blood · 8 sharded reactors', pct: 100, val: '174,082 req/s', sub: 'p50 0.063 ms · 2000/2000 ok', winner: true },
-        { name: 'oha 1.17.0', meta: 'Rust · Tokio / Hyper', pct: 99, val: '172,331 req/s', sub: 'p50 0.094 ms · 2000/2000 ok' },
-        { name: 'coagula (pre-opt)', meta: 'Single reactor baseline', pct: 18, val: '30,983 req/s', sub: 'p50 0.881 ms (5.6× gain!)' },
+        { name: 'coagula bench', meta: 'Blood · 8 sharded event loops', pct: 100, val: '689,807 req/s', sub: 'p50 0.031 ms · p99 0.091 ms', winner: true },
+        { name: 'oha 1.17.0', meta: 'Rust · Tokio / Hyper', pct: 63, val: '433,936 req/s', sub: 'p50 0.063 ms · p99 0.217 ms' },
       ]
     },
     get: {
-      title: 'Single live local HTTP GET (15 interleaved rounds)',
+      title: 'Single live local HTTP GET (31 interleaved rounds)',
       sub: 'lower is faster · full process spawn + connect + response',
-      note: 'Routed through lightweight http.ClientFetch (no thread pool or reactor spin-up). 1.34× faster than Rust xh.',
-      badge: '8.12 ms',
+      note: 'Routed through lightweight http.ClientFetch (no thread pool or reactor spin-up). 1.31× faster than Rust xh.',
+      badge: '8.70 ms',
       rows: [
-        { name: 'curl 8.23.0', meta: 'C · dynamic OS DLLs', pct: 60, val: '6.59 ms', sub: 'min 6.32 ms' },
-        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 74, val: '8.12 ms', sub: 'min 7.89 ms · 1.34× vs xh', winner: true },
-        { name: 'xh 0.26.3', meta: 'Rust · HTTP CLI only', pct: 100, val: '10.91 ms', sub: 'min 10.42 ms' },
+        { name: 'curl', meta: 'C · dynamic OS DLLs', pct: 60, val: '6.91 ms', sub: 'min 6.56 ms' },
+        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 76, val: '8.70 ms', sub: 'min 8.29 ms · 1.31× vs xh', winner: true },
+        { name: 'xh 0.26.3', meta: 'Rust · HTTP CLI only', pct: 100, val: '11.44 ms', sub: 'min 11.00 ms' },
       ]
     },
     size: {
       title: 'All-in-one binary footprint vs separate tools',
       sub: 'smaller is better · release -O3 binaries on disk',
-      note: 'Coagula packs CLI + Direct3D 12 GPU UI + TUI + 13-tool MCP + Bench + Race + Workflow + SQLite into 10.84 MiB (42% smaller than xh+oha+jq alone).',
-      badge: '10.8 MiB',
+      note: 'Coagula packs CLI + Direct3D 12 GPU UI + TUI + 13-tool MCP + Bench + Race + Workflow + SQLite into 11.13 MiB (40% smaller than xh+oha+jq alone).',
+      badge: '11.1 MiB',
       rows: [
-        { name: 'coagula.exe', meta: 'GUI + TUI + CLI + MCP + Bench + SQLite', pct: 28, val: '10.84 MiB', sub: '42% smaller than CLI stack', winner: true },
-        { name: 'xh + oha + jq', meta: '3 separate Rust/C CLI tools (no GUI/MCP)', pct: 48, val: '18.70 MiB', sub: '1.73× larger · still no UI' },
-        { name: 'Electron API clients', meta: 'Postman / Insomnia (typical ref.)', pct: 100, val: '~350+ MiB', sub: '~32× larger install' },
+        { name: 'coagula.exe', meta: 'GUI + TUI + CLI + MCP + Bench + SQLite', pct: 60, val: '11.13 MiB', sub: '40% smaller than CLI stack', winner: true },
+        { name: 'xh + oha + jq', meta: '3 separate Rust/C CLI tools (no GUI/MCP)', pct: 100, val: '18.70 MiB', sub: '1.68× larger · still no UI' },
       ]
     }
   };
@@ -365,7 +363,7 @@
     windows: 'COAGULA — Blood API Workbench (Direct3D 12)',
     linux: 'COAGULA — Blood API Workbench (Vulkan)'
   };
-  const windowsShot = { src: './workbench-preview.png', rss: '98.96 MiB RSS', note: 'live capture of the previous version' };
+  const windowsShot = { src: './workbench-preview.png', rss: '106.2 MiB RSS', note: 'live capture of the previous version · current build measured 106.2 MiB RSS' };
   const osShots = {
     macos: { src: './workbench-macos.png', rss: '97.9 MiB RSS', note: 'rendered by the app · macOS 26 · Apple M4 Max' },
     windows: windowsShot,

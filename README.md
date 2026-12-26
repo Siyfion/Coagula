@@ -18,7 +18,7 @@ Obsidian black & arterial crimson. Zero Electron. Zero GC pauses. Zero third-par
 
 ### macOS arm64 (Apple M4 Max, macOS 26.7, Release `-O3`)
 
-Medians from [`bench/compare_rivals.py`](bench/compare_rivals.py). Not comparable with the Windows table below: different hardware, and a small C fixture server instead of .NET `HttpListener`.
+Medians from [`bench/compare_rivals.py`](bench/compare_rivals.py) using [`bench/local_server.c`](bench/local_server.c). Not directly comparable across machines (Apple M4 Max vs Intel Core i9-14900K), though both tables now run the exact same workloads, round counts, rival versions, and C keep-alive fixture server.
 
 The sustained-load lead is for plain HTTP/1.1 with small responses. HTTPS uses a different engine that was not measured here, and with responses of 200 KB and up the two tools are about level.
 
@@ -39,19 +39,22 @@ blood build coagula.main -o target/coagula
 python3 bench/compare_rivals.py
 ```
 
-### Windows x86-64 (Release `-O3`)
+### Windows x86-64 (Intel Core i9-14900K, Windows 11 Pro 10.0.26300, Release `-O3`)
 
-Head-to-head against portable native rivals on the same machine via [`bench/compare_rivals.ps1`](bench/compare_rivals.ps1):
+Head-to-head medians from [`bench/compare_rivals.ps1`](bench/compare_rivals.ps1) using the exact same [`bench/local_server.c`](bench/local_server.c) HTTP/1.1 keep-alive fixture and rival versions as macOS above:
+
+The sustained-load lead is for plain HTTP/1.1 with small responses.
 
 | Workload | Coagula (`coagula.exe`) | Rivals (Same Machine) | Result |
 |---|---:|---:|---|
-| **Single all-in-one binary** | **10.84 MiB** (CLI + Direct3D 12 GUI + TUI + 13-tool MCP + Bench + Race + Workflow + SQLite) | `xh` 10.16 MiB + `oha` 7.55 MiB + `jq` 0.99 MiB = **18.70 MiB** (CLI only) | **42% smaller** than `xh + oha + jq` combined |
-| **Concurrent HTTP load** (`-n 2000 -c 32`, 3 interleaved rounds) | **174,082.5 req/s** · p50 **0.063 ms** · p99 **3.808 ms** (2,000/2,000 OK) | Rust `oha 1.17`: `172,330.6 req/s` · p50 `0.094 ms` | **33% lower p50 than Rust `oha`**, throughput level (a 2,000-request burst; warm 10k sweep peaked at **360,124 req/s**) |
-| **20 MiB JSON schema (`--shape`, 150k records)** | **22.91 ms** (**849.3 MiB/s**) | C `jq 1.8.2`: `370.49 ms` · PowerShell: `2,540.12 ms` | **16.2× faster than C `jq`** (**110.9× faster than PowerShell**) |
-| **Single local HTTP GET** (15 interleaved rounds) | **8.12 ms** median (`7.89 ms` min) | Rust `xh 0.26.3`: `10.91 ms` · C `curl`: `6.59 ms` | **1.34× faster than Rust `xh`** |
-| **CLI cold startup (`--version`)** | **6.95 ms** median (`6.61 ms` min) | Rust `xh 0.26.3`: `8.26 ms` · C `curl`: `5.62 ms` | **1.19× faster than Rust `xh`** |
-| **Micro-bench: JSON `--shape` (500 objects)** | **18.04 µs/iter** (p95 `19.88 µs`) | Zero-DOM single-pass scanner | **~3.9 MiB** peak RSS |
-| **Micro-bench: template + secret redaction** | **449.3 ns/iter** (p95 `485.7 ns`) | Pre-truncation + 16-byte prefix scrub | **~3.8 MiB** peak RSS |
+| **Single all-in-one binary** | **11.13 MiB** (CLI + Direct3D 12 GUI + TUI + 13-tool MCP + Bench + Race + Workflow + SQLite) | `xh` 10.16 MiB + `oha` 7.55 MiB + `jq` 0.99 MiB = **18.70 MiB** (CLI only) | **40% smaller** than `xh + oha + jq` combined |
+| **20 MiB JSON schema (`--shape`, 150k records)** | **15.39 ms** (**1,264.3 MiB/s**) | C `jq 1.8.2`: `369.24 ms` · PowerShell: `2,507.99 ms` | **24.0× faster than C `jq`** (**163.0× faster than PowerShell**) |
+| **Single local HTTP GET** (31 interleaved rounds) | **8.70 ms** median (`8.29 ms` min) | Rust `xh 0.26.3`: `11.44 ms` · C `curl`: `6.91 ms` | **1.31× faster than Rust `xh`** |
+| **CLI startup (`--version`, 31 interleaved rounds)** | **7.03 ms** median (`6.59 ms` min) | Rust `xh 0.26.3`: `8.50 ms` · `oha`: `6.30 ms` · C `curl`: `5.75 ms` | **1.21× faster than Rust `xh`** |
+| **Short load burst** (`-n 2000 -c 32`, 11 interleaved rounds) | **367,721 req/s** · p50 **0.030 ms** · p99 **1.081 ms** (2,000/2,000 OK) | Rust `oha 1.17`: `267,455 req/s` · p50 `0.058 ms` · p99 `1.491 ms` | **1.37× faster than Rust `oha`** |
+| **Sustained load** (`-n 100000 -c 32`, 5 interleaved rounds) | **689,807 req/s** · p50 **0.031 ms** · p99 **0.091 ms** (100,000/100,000 OK) | Rust `oha 1.17`: `433,936 req/s` · p50 `0.063 ms` · p99 `0.217 ms` | **1.59× faster than Rust `oha`** (**2.0× lower p50**, **2.4× lower p99**) |
+
+`blood bench --samples 15`: `--shape` **17.40 µs/iter** (p95 `17.76 µs`), path extraction **16.63 µs/iter** (p95 `17.35 µs`), template + redaction **442.7 ns/iter** (p95 `595.8 ns`), peak RSS `3.8–3.9 MiB`. Live Direct3D 12 GPU Desktop UI: **106.23 MiB** WorkingSet.
 
 Reproduce locally:
 
