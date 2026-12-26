@@ -1,5 +1,6 @@
 .blood/
 target/
+/coagula
 *.exe
 *.dll
 *.pdb

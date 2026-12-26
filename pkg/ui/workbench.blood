@@ -190,7 +190,7 @@ pub struct DesktopState {
     pub last_bench: Option<coagula.core.BenchReport> = .None,
     pub error_banner: str = "",
     pub warning_banner: str = "",
-    pub status_line: str = "Ready  •  Ctrl+Enter Send  •  Ctrl+S Save  •  Ctrl+K Command Palette",
+    pub status_line: str = "Ready",
     pub secrets_redacted: u64 = 0u64,
     // Precomputed per-mutation UI view caches (eliminates 60fps per-frame parsing & allocations!)
     pub cached_dirty_flags: Vec<bool> = [],
@@ -209,6 +209,11 @@ priv fn sync_gql_from_request(mut s: DesktopState) {
         s.gql_query = pair.0
         s.gql_vars = pair.1
     }
+}
+
+/// Label for a primary-modifier shortcut: `⌘K` on macOS, `Ctrl+K` elsewhere.
+priv fn shortcut(key: str) -> str {
+    if std.os.macos() { "⌘$key" } else { "Ctrl+$key" }
 }
 
 pub fn DesktopState.from_collection_with_path(
@@ -242,6 +247,7 @@ pub fn DesktopState.from_collection_with_path(
         history_db: history_db.clone(),
         active_req: active,
         req_tab: initial_req_tab,
+        status_line: "Ready  •  ${shortcut("Enter")} Send  •  ${shortcut("S")} Save  •  ${shortcut("K")} Command Palette",
     }
     sync_gql_from_request(mut state)
     refresh_request_derived_cache(mut state)
@@ -1125,17 +1131,18 @@ pub fn on_desktop(
 }
 
 pub fn draw_desktop(s: DesktopState, mut v: ui.View<DesktopMsg>) {
-    // Global keyboard shortcuts (Ctrl+Enter, Ctrl+S, Ctrl+K, Ctrl+1..6, Esc)
-    v.key(.Enter, ui.Mods { ctrl: true }, .Send)
-    v.key(.Char { ch: 115u32 }, ui.Mods { ctrl: true }, .SaveCollection)
-    v.key(.Char { ch: 107u32 }, ui.Mods { ctrl: true }, .TogglePalette)
+    // Global shortcuts: primary modifier + Enter/S/K/1..6, and Esc.
+    // `cmd` is Command on macOS and physical Ctrl on Windows/Linux; `ctrl` would be the Win key there.
+    v.key(.Enter, ui.Mods { cmd: true }, .Send)
+    v.key(.Char { ch: 115u32 }, ui.Mods { cmd: true }, .SaveCollection)
+    v.key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, .TogglePalette)
     v.key(.Escape, ui.Mods {}, .CloseOverlays)
-    v.key(.Char { ch: 49u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Body })
-    v.key(.Char { ch: 50u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Shape })
-    v.key(.Char { ch: 51u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Headers })
-    v.key(.Char { ch: 52u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Diff })
-    v.key(.Char { ch: 53u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Bench })
-    v.key(.Char { ch: 54u32 }, ui.Mods { ctrl: true }, .SetTab { tab: .Curl })
+    v.key(.Char { ch: 49u32 }, ui.Mods { cmd: true }, .SetTab { tab: .Body })
+    v.key(.Char { ch: 50u32 }, ui.Mods { cmd: true }, .SetTab { tab: .Shape })
+    v.key(.Char { ch: 51u32 }, ui.Mods { cmd: true }, .SetTab { tab: .Headers })
+    v.key(.Char { ch: 52u32 }, ui.Mods { cmd: true }, .SetTab { tab: .Diff })
+    v.key(.Char { ch: 53u32 }, ui.Mods { cmd: true }, .SetTab { tab: .Bench })
+    v.key(.Char { ch: 54u32 }, ui.Mods { cmd: true }, .SetTab { tab: .Curl })
 
     let rss_str = if std.perf.rss_bytes() is .Some(b) {
         coagula.core.format_bytes(b)
@@ -1163,11 +1170,13 @@ pub fn draw_desktop(s: DesktopState, mut v: ui.View<DesktopMsg>) {
 
     // Core surface styles — flush hairline architecture
     let st_root = v.style(ui.Style.plain().with_bg(col(HEX_VOID)))
+    // macOS draws the traffic lights over our content (transparent full-size titlebar): clear them.
+    let topbar_left = if std.os.macos() { 84.0 } else { 16.0 }
     let st_topbar = v.style(
         ui.Style.plain()
             .with_bg(col(HEX_SURFACE))
             .with_border(1.0, col(HEX_HAIRLINE))
-            .with_pad_xy(16.0, 9.0),
+            .with_pad(ui.Insets { left: topbar_left, top: 9.0, right: 16.0, bottom: 9.0 }),
     )
     let st_statusbar = v.style(
         ui.Style.plain()
@@ -1416,7 +1425,7 @@ pub fn draw_desktop(s: DesktopState, mut v: ui.View<DesktopMsg>) {
                     if any_dirty { st_btn_crimson } else { st_btn },
                     .SaveCollection,
                 )
-                v.button_styled("cmdk_btn", "Ctrl+K", st_btn_sm, .TogglePalette)
+                v.button_styled("cmdk_btn", shortcut("K"), st_btn_sm, .TogglePalette)
             }
 
             // 2. FLUSH MAIN WORKSPACE SPLIT
@@ -1946,9 +1955,9 @@ pub fn draw_desktop(s: DesktopState, mut v: ui.View<DesktopMsg>) {
                                 } else {
                                     v.col("empty_card", ui.Box { w: .Fill, h: .Hug, gap: 7.0, style: st_card }) { mut v =>
                                         v.text_box("e_t", "COAGULA WORKBENCH READY", .Fill, .Hug, st_section)
-                                        v.text_box("e_1", "Ctrl+Enter / Send  —  Execute request with pre-truncation redaction & zero-DOM schema.", .Fill, .Hug, st_dim)
-                                        v.text_box("e_2", "Ctrl+S / Save      —  Persist edits cleanly to .coag.toml (preserving env:VAR secrets).", .Fill, .Hug, st_dim)
-                                        v.text_box("e_3", "Ctrl+K             —  Open fuzzy command palette for instant navigation.", .Fill, .Hug, st_dim)
+                                        v.text_box("e_1", "${shortcut("Enter")} / Send  —  Execute request with pre-truncation redaction & zero-DOM schema.", .Fill, .Hug, st_dim)
+                                        v.text_box("e_2", "${shortcut("S")} / Save  —  Persist edits cleanly to .coag.toml (preserving env:VAR secrets).", .Fill, .Hug, st_dim)
+                                        v.text_box("e_3", "${shortcut("K")}  —  Open fuzzy command palette for instant navigation.", .Fill, .Hug, st_dim)
                                     }
                                 }
                             }
@@ -1982,7 +1991,7 @@ pub fn draw_desktop(s: DesktopState, mut v: ui.View<DesktopMsg>) {
                                         }
                                     }
                                 } else {
-                                    v.text_box("empty_hdr", "No response headers yet. Press Ctrl+Enter or click Send.", .Fill, .Hug, st_dim)
+                                    v.text_box("empty_hdr", "No response headers yet. Press ${shortcut("Enter")} or click Send.", .Fill, .Hug, st_dim)
                                 }
                             }
                             .Diff => {
@@ -2105,7 +2114,7 @@ pub fn draw_desktop(s: DesktopState, mut v: ui.View<DesktopMsg>) {
             }
         }
 
-        // CTRL+K FUZZY COMMAND PALETTE OVERLAY
+        // FUZZY COMMAND PALETTE OVERLAY
         if s.palette_open {
             v.col("pal_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, style: st_palette_backdrop }) { mut v =>
                 v.col("pal_box", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, gap: 8.0, style: st_palette_modal }) { mut v =>
@@ -2122,8 +2131,8 @@ pub fn draw_desktop(s: DesktopState, mut v: ui.View<DesktopMsg>) {
                         { move txt => DesktopMsg.UpdatePaletteQuery { text: txt } },
                     )
                     v.row("pal_acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                        v.button_styled("pa_send", "Send (Ctrl+Enter)", st_btn_crimson, .Send)
-                        v.button_styled("pa_save", "Save (Ctrl+S)", st_btn, .SaveCollection)
+                        v.button_styled("pa_send", "Send (${shortcut("Enter")})", st_btn_crimson, .Send)
+                        v.button_styled("pa_save", "Save (${shortcut("S")})", st_btn, .SaveCollection)
                         v.button_styled("pa_env", "Next Env", st_btn, .NextEnv)
                         v.button_styled("pa_new", "New Request", st_btn, .NewRequest)
                     }
@@ -2229,5 +2238,37 @@ test "desktop workbench state handles per-request persistence, params, extract, 
         let v = ui.View.new<DesktopMsg>(512u64, 1320.0, 840.0)
         draw_desktop(s, mut v)
         assert v.node_count() > 20u64
+    }
+}
+
+test "Cmd (Ctrl on Windows/Linux) shortcuts drive the workbench" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), sql.sqlite.Memory } {
+        let s = DesktopState.from_collection(coagula.core.Collection { name: "keys-test" })
+        let w = ui.Scene.open<DesktopMsg>(4096, 1320.0, 840.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { st, mut v => draw_desktop(st, mut v) })
+
+        // Blood reports the platform's primary modifier as `cmd` on every OS.
+        w.input_with(
+            mut s,
+            ui.Input.Key { key: .Char { ch: 107u32 }, mods: ui.Mods { cmd: true } },
+            { st, mut v => draw_desktop(st, mut v) },
+            { mut st, move msg, move cmds =>
+                on_desktop(mut st, move msg, mut cmds)
+                cmds
+            },
+        )
+        assert s.palette_open
+
+        w.input_with(
+            mut s,
+            ui.Input.Key { key: .Char { ch: 50u32 }, mods: ui.Mods { cmd: true } },
+            { st, mut v => draw_desktop(st, mut v) },
+            { mut st, move msg, move cmds =>
+                on_desktop(mut st, move msg, mut cmds)
+                cmds
+            },
+        )
+        assert s.active_tab == .Shape
     }
 }

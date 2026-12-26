@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "coagula": {
-      "command": "<PATH_TO_COAGULA>/coagula.exe",
+      "command": "<PATH_TO_COAGULA>/coagula",
       "args": ["mcp", "--policy", "<PATH_TO_COAGULA>/coagula-policy.toml"]
     }
   }
