@@ -221,7 +221,8 @@ test "mcp coagula_diff and coagula_bench run over stub with policy enforcement" 
 priv fn run_user(mut session: mcp.Session, mut rt: Runtime, id: u64, file: str, vars: str) -> (bool, str) needs {
     http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Clock, sql.Db,
 } {
-    let msg = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_run_saved\",\"arguments\":{\"file\":\"$file\",\"request\":\"user\",\"vars\":$vars}}}"
+    let file_json = std.json.encode(file)
+    let msg = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"coagula_run_saved\",\"arguments\":{\"file\":$file_json,\"request\":\"user\",\"vars\":$vars}}}"
     let bytes: [u8] = msg
     if session.feed(bytes) is .Some(.CallTool { call }) {
         let res = dispatch_tool_with_runtime(call, mut rt)
@@ -321,11 +322,12 @@ test "agent preflight uses the selected environment before sending any request" 
         policy.workspace_roots = [dir.path().clone()]
         let session = init_test_session()?
         let rt = Runtime.new(policy)
-        let dev = agent_call(mut session, mut rt, 2u64, "list_collection", "{\"file\":\"$file\",\"env\":\"dev\"}")
+        let file_json = std.json.encode(file)
+        let dev = agent_call(mut session, mut rt, 2u64, "list_collection", "{\"file\":$file_json,\"env\":\"dev\"}")
         assert !dev.0 && dev.1.contains("\"needs_vars\":[\"TEAM\",\"KEY\"]")
-        let prod = agent_call(mut session, mut rt, 3u64, "list_collection", "{\"file\":\"$file\",\"env\":\"prod\"}")
+        let prod = agent_call(mut session, mut rt, 3u64, "list_collection", "{\"file\":$file_json,\"env\":\"prod\"}")
         assert !prod.0 && !prod.1.contains("needs_vars") && !prod.1.contains("hidden")
-        let bad = agent_call(mut session, mut rt, 4u64, "run_saved", "{\"file\":\"$file\",\"env\":\"dev\",\"request\":\"user\",\"vars\":{\"TEAM\":\"x\"}}")
+        let bad = agent_call(mut session, mut rt, 4u64, "run_saved", "{\"file\":$file_json,\"env\":\"dev\",\"request\":\"user\",\"vars\":{\"TEAM\":\"x\"}}")
         assert bad.0 && bad.1.contains("KEY") && bad.1.contains("Nothing was sent")
         let race = agent_call(mut session, mut rt, 5u64, "race", r#"{"url":"https://api.example.com/","burst_size":1}"#)
         let bench = agent_call(mut session, mut rt, 6u64, "bench", r#"{"url":"https://api.example.com/","requests":0}"#)
