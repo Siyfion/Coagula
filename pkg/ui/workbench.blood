@@ -237,6 +237,7 @@ priv fn gap(mut v: ui.View<DesktopMsg>, key: str) {
 
 priv fn tab(mut v: ui.View<DesktopMsg>, st: Styles, key: str, label: str, on: bool, move msg: DesktopMsg) {
     v.button_styled(key, label, if on { st.tab_on } else { st.tab_off }, move msg)
+    if on { v.describe(ui.SELECTED, "") }
 }
 
 /// A small field whose text turns muted while it is empty and only shows its hint.
@@ -321,7 +322,7 @@ priv fn draw_topbar(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
         if s.env_idx < s.collection.envs.len() {
             v.button_styled("env_btn", "Env: ${s.collection.envs[s.env_idx].name}", st.btn, .NextEnv)
         }
-        v.button_styled("cmdk_btn", shortcut("K"), st.btn, .TogglePalette)
+        v.button_styled("cmdk_btn", "Commands  ${shortcut("K")}", st.btn, .TogglePalette)
     }
 }
 
@@ -341,24 +342,33 @@ priv fn draw_sidebar(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
 priv fn draw_requests(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
     v.row("sb_hdr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
         small_field(mut v, st, "filter", "Filter", s.filter, .Fill, { move txt => DesktopMsg.UpdateFilter { text: txt } })
+        if !s.filter.is_empty() {
+            v.button_styled("clear_filter", "Clear", st.btn_sm, .UpdateFilter { text: "" })
+        }
         v.button_styled("new_req", "New", st.btn_sm, .NewRequest)
     }
     v.scroll("req_list", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+        let matched = false
         for i in 0..s.collection.requests.len() {
             let req = s.collection.requests[i]
-            if !fuzzy_matches(s.filter, "${req.name} ${req.url}") {
+            if !s.filter.is_empty() && !fuzzy_matches(s.filter, "${req.name} ${req.url}") {
                 continue
             }
+            matched = true
             let on = i == s.selected_idx
             let mark = if i < s.dirty_flags.len() && s.dirty_flags[i] { " •" } else { "" }
             let m_st = text_style(mut v, method_hex(req.method), ui.Font.sized(10.5, ui.FACE_MONO))
             v.row("r_wrap_$i", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.text_box("rm_$i", method_short(req.method), .Fixed { pt: 38.0 }, .Hug, m_st)
                 v.button_box("r_$i", "${req.name}$mark", .Fill, .Hug, if on { st.row_on } else { st.row_off }, .SelectRequest { idx: i })
+                if on { v.describe(ui.SELECTED, "") }
                 if on && s.collection.requests.len() > 1u64 {
                     v.button_styled("rdel_$i", "×", st.btn_sm, .DeleteRequest { idx: i })
                 }
             }
+        }
+        if !matched {
+            v.text_box("no_requests", "No matching requests", .Fill, .Hug, st.dim)
         }
     }
 }
@@ -409,6 +419,17 @@ priv fn draw_env(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
     small_field(mut v, st, "ev", "value, env:VAR or secret:…", s.new_env_val, .Fill, { move txt => DesktopMsg.UpdateEnvVal { text: txt } })
     v.on_key(.Enter, ui.Mods {}, .AddEnvVar)
     v.button_styled("e_add", "Set variable", st.btn, .AddEnvVar)
+}
+
+/// Reserve space for the response and keep the Add row outside the scroll area.
+priv fn editor_rows(mut v: ui.View<DesktopMsg>, key: str, count: u64, draw: |mut ui.View<DesktopMsg>| -> ()) {
+    if count == 0u64 { return }
+    let rows = if v.height() < 700.0 { 2u64 } else { 4u64 }
+    if count > rows {
+        v.scroll(key, ui.Box { w: .Fill, h: .Fixed { pt: rows.to_f32() * 38.0 - 4.0 }, gap: 8.0 }, draw)
+    } else {
+        draw(mut v)
+    }
 }
 
 priv fn draw_composer(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
@@ -468,37 +489,42 @@ priv fn draw_composer(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
     match s.req_tab {
         .None => ()
         .Params => {
-            for i in 0..s.params.len() {
-                v.row("qp_$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    small_field(mut v, st, "qpk_$i", "Name", s.params[i].0, .Fixed { pt: 196.0 }, { move txt => DesktopMsg.EditParamKey { idx: i, text: txt } })
-                    small_field(mut v, st, "qpv_$i", "Value", s.params[i].1, .Fill, { move txt => DesktopMsg.EditParamVal { idx: i, text: txt } })
-                    v.on_key(.Enter, ui.Mods {}, .Send)
-                    v.button_styled("qpd_$i", "×", st.btn_sm, .RemoveParam { idx: i })
+            editor_rows(mut v, "params", s.params.len()) { mut v =>
+                for i in 0..s.params.len() {
+                    v.row("qp_$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        small_field(mut v, st, "qpk_$i", "Name", s.params[i].0, .Fixed { pt: 196.0 }, { move txt => DesktopMsg.EditParamKey { idx: i, text: txt } })
+                        small_field(mut v, st, "qpv_$i", "Value", s.params[i].1, .Fill, { move txt => DesktopMsg.EditParamVal { idx: i, text: txt } })
+                        v.on_key(.Enter, ui.Mods {}, .Send)
+                        v.button_styled("qpd_$i", "×", st.btn_sm, .RemoveParam { idx: i })
+                    }
                 }
             }
             v.row("add_qp", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                small_field(mut v, st, "qp_k", "Name", s.new_param_key, .Fixed { pt: 196.0 }, { move txt => DesktopMsg.UpdateParamKey { text: txt } })
+                small_field(mut v, st, "qp_k", "Name", s.slots[s.selected_idx].new_param_key, .Fixed { pt: 196.0 }, { move txt => DesktopMsg.UpdateParamKey { text: txt } })
                 v.on_key(.Enter, ui.Mods {}, .AddParam)
-                small_field(mut v, st, "qp_v", "Value", s.new_param_val, .Fill, { move txt => DesktopMsg.UpdateParamVal { text: txt } })
+                small_field(mut v, st, "qp_v", "Value", s.slots[s.selected_idx].new_param_val, .Fill, { move txt => DesktopMsg.UpdateParamVal { text: txt } })
                 v.on_key(.Enter, ui.Mods {}, .AddParam)
                 v.button_styled("qp_add", "Add", st.btn_sm, .AddParam)
             }
         }
         .Headers => {
-            for i in 0..req.headers.len() {
-                let h = req.headers[i]
-                v.row("rh_$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    v.button_styled("rht_$i", if h.enabled { "On" } else { "Off" }, st.btn_sm, .ToggleHeader { idx: i })
-                    v.text_box("rhk_$i", h.name, .Fixed { pt: 150.0 }, .Hug, if h.enabled { st.mono } else { st.mono_muted })
-                    small_field(mut v, st, "rhv_$i", "Value", h.value, .Fill, { move txt => DesktopMsg.EditHeaderVal { idx: i, text: txt } })
-                    v.on_key(.Enter, ui.Mods {}, .Send)
-                    v.button_styled("rhd_$i", "×", st.btn_sm, .RemoveHeader { idx: i })
+            editor_rows(mut v, "headers", req.headers.len()) { mut v =>
+                for i in 0..req.headers.len() {
+                    let h = req.headers[i]
+                    v.row("rh_$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.button_styled("rht_$i", if h.enabled { "On" } else { "Off" }, st.btn_sm, .ToggleHeader { idx: i })
+                        v.describe_switch(h.enabled)
+                        v.text_box("rhk_$i", h.name, .Fixed { pt: 150.0 }, .Hug, if h.enabled { st.mono } else { st.mono_muted })
+                        small_field(mut v, st, "rhv_$i", "Value", h.value, .Fill, { move txt => DesktopMsg.EditHeaderVal { idx: i, text: txt } })
+                        v.on_key(.Enter, ui.Mods {}, .Send)
+                        v.button_styled("rhd_$i", "×", st.btn_sm, .RemoveHeader { idx: i })
+                    }
                 }
             }
             v.row("add_hdr_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                small_field(mut v, st, "hdr_k", "Header name", s.new_hdr_key, .Fixed { pt: 196.0 }, { move txt => DesktopMsg.UpdateHeaderKey { text: txt } })
+                small_field(mut v, st, "hdr_k", "Header name", s.slots[s.selected_idx].new_hdr_key, .Fixed { pt: 196.0 }, { move txt => DesktopMsg.UpdateHeaderKey { text: txt } })
                 v.on_key(.Enter, ui.Mods {}, .AddHeader)
-                small_field(mut v, st, "hdr_v", "Value, may use {{VAR}}", s.new_hdr_val, .Fill, { move txt => DesktopMsg.UpdateHeaderVal { text: txt } })
+                small_field(mut v, st, "hdr_v", "Value, may use {{VAR}}", s.slots[s.selected_idx].new_hdr_val, .Fill, { move txt => DesktopMsg.UpdateHeaderVal { text: txt } })
                 v.on_key(.Enter, ui.Mods {}, .AddHeader)
                 v.button_styled("hdr_add", "Add", st.btn_sm, .AddHeader)
             }
@@ -513,24 +539,37 @@ priv fn draw_composer(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
             }
         }
         .GraphQl => {
-            small_field(mut v, st, "gql_q", "Query", s.gql_query, .Fill, { move txt => DesktopMsg.UpdateGqlQuery { text: txt } })
+            small_field(mut v, st, "gql_q", "Query", s.slots[s.selected_idx].gql_query, .Fill, { move txt => DesktopMsg.UpdateGqlQuery { text: txt } })
             v.on_key(.Enter, ui.Mods {}, .Send)
             v.row("gql_v_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                small_field(mut v, st, "gql_v", "Variables (JSON)", s.gql_vars, .Fill, { move txt => DesktopMsg.UpdateGqlVars { text: txt } })
+                small_field(mut v, st, "gql_v", "Variables (JSON)", s.slots[s.selected_idx].gql_vars, .Fill, { move txt => DesktopMsg.UpdateGqlVars { text: txt } })
                 v.on_key(.Enter, ui.Mods {}, .Send)
-                if s.gql_error.len() > 0u64 {
-                    v.text("gql_err", s.gql_error, st.mono_warn)
+                if s.slots[s.selected_idx].gql_error.len() > 0u64 {
+                    v.text("gql_err", s.slots[s.selected_idx].gql_error, st.mono_warn)
                 }
             }
-            if s.gql_query.len() == 0u64 && req.body.len() > 0u64 {
+            if s.slots[s.selected_idx].gql_query.len() == 0u64 && req.body.len() > 0u64 {
                 v.text_box("gql_note", "A query typed here replaces this request's body.", .Fill, .Hug, st.muted)
             }
         }
     }
 }
 
+priv fn draw_stats(snap: ResponseSnapshot, st: Styles, mut v: ui.View<DesktopMsg>) {
+    if snap.response is .Some(resp) {
+        let code_st = text_style(mut v, status_hex(resp.status), ui.Font.sized(12.5, ui.FACE_MONO))
+        v.row("stats", ui.Box { w: .Hug, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 }, align: .Center }) { mut v =>
+            v.text("stat_code", "${resp.status} ${resp.status_text}", code_st)
+            v.text("stat_time", coagula.core.format_duration_ns(resp.timing.total_ns), st.mono)
+            v.text("stat_size", coagula.core.format_bytes(resp.size_bytes), st.mono_muted)
+        }
+    }
+}
+
 priv fn draw_response(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
     let snap = s.slots[s.selected_idx].snap
+    let compact = v.width() < 1100.0
+    let show_stats = s.active_tab == .Body || s.active_tab == .Shape || s.active_tab == .Headers
     v.row("resp_bar", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
         tab(mut v, st, "t_body", "Body", s.active_tab == .Body, .SetTab { tab: .Body })
         tab(mut v, st, "t_shape", "Shape", s.active_tab == .Shape, .SetTab { tab: .Shape })
@@ -539,16 +578,18 @@ priv fn draw_response(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
         tab(mut v, st, "t_bench", "Bench", s.active_tab == .Bench, .SetTab { tab: .Bench })
         tab(mut v, st, "t_curl", "cURL", s.active_tab == .Curl, .SetTab { tab: .Curl })
         gap(mut v, "rtab_sp")
-        if snap.response is .Some(resp) {
-            let code_st = text_style(mut v, status_hex(resp.status), ui.Font.sized(12.5, ui.FACE_MONO))
-            v.row("stats", ui.Box { w: .Hug, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 }, align: .Center }) { mut v =>
-                v.text("stat_code", "${resp.status} ${resp.status_text}", code_st)
-                v.text("stat_time", coagula.core.format_duration_ns(resp.timing.total_ns), st.mono)
-                v.text("stat_size", coagula.core.format_bytes(resp.size_bytes), st.mono_muted)
-            }
+        if show_stats && !compact { draw_stats(snap, st, mut v) }
+        let can_copy = match s.active_tab {
+            .Body => !snap.pretty.is_empty()
+            .Shape => !snap.shape.is_empty()
+            .Headers => if snap.response is .Some(r) { !r.headers.is_empty() } else { false }
+            .Diff => !snap.diff_lines.is_empty()
+            .Bench => snap.bench.is_some()
+            .Curl => !s.curl.is_empty()
         }
-        v.button_styled("copy_btn", "Copy", st.btn_sm, .Copy { what: .Tab })
+        if can_copy { v.button_styled("copy_btn", "Copy", st.btn_sm, .Copy { what: .Tab }) }
     }
+    if show_stats && compact { draw_stats(snap, st, mut v) }
     if snap.error.len() > 0u64 {
         v.row("err_banner", ui.Box { w: .Fill, h: .Hug, style: st.err_box }) { mut v =>
             v.text_box("err_msg", snap.error, .Fill, .Hug, st.err_text)
@@ -564,9 +605,9 @@ priv fn draw_response(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
         .Body => if snap.lines.len() > 0u64 { draw_body_tools(s, st, mut v) }
         .Diff => {
             v.row("diff_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                small_field(mut v, st, "diff_url", "URL to compare with", s.diff_url, .Fill, { move txt => DesktopMsg.UpdateDiffUrl { text: txt } })
+                small_field(mut v, st, "diff_url", "URL to compare with", s.slots[s.selected_idx].diff_url, .Fill, { move txt => DesktopMsg.UpdateDiffUrl { text: txt } })
                 v.on_key(.Enter, ui.Mods {}, .RunDiff)
-                small_field(mut v, st, "diff_ign", "Ignore keys: id,time", s.diff_ignore, .Fixed { pt: 190.0 }, { move txt => DesktopMsg.UpdateDiffIgnore { text: txt } })
+                small_field(mut v, st, "diff_ign", "Ignore keys: id,time", s.slots[s.selected_idx].diff_ignore, .Fixed { pt: 190.0 }, { move txt => DesktopMsg.UpdateDiffIgnore { text: txt } })
                 v.on_key(.Enter, ui.Mods {}, .RunDiff)
                 v.button_styled("run_diff", "Compare", st.btn_crimson, .RunDiff)
             }
@@ -592,7 +633,7 @@ priv fn draw_response(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
             .Body => draw_body(s, st, mut v)
             .Shape => {
                 for i in 0..snap.shape_lines.len() {
-                    draw_code_line(snap.shape_lines[i], "s$i", st, mut v)
+                    draw_code_line(snap.shape, snap.shape_lines[i], "s$i", 0u64, st, mut v)
                 }
                 if snap.shape_lines.len() == 0u64 {
                     v.text_box("empty_shape", "The structure of a JSON response, without its data.", .Fill, .Hug, st.dim)
@@ -625,8 +666,9 @@ priv fn draw_response(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
 
 priv fn draw_body_tools(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
     v.row("insp_tools", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        small_field(mut v, st, "ext_in", "Extract a path: data.items[*].name", s.extract_query, .Fill, { move txt => DesktopMsg.UpdateExtractQuery { text: txt } })
+        small_field(mut v, st, "ext_in", "JSON path, e.g. items[*].name", s.extract_query, .Fill, { move txt => DesktopMsg.UpdateExtractQuery { text: txt } })
         v.on_key(.Enter, ui.Mods {}, .RunExtract)
+        v.button_styled("extract", "Extract", st.btn_sm, .RunExtract)
         small_field(mut v, st, "find_in", "Filter lines", s.find_query, .Fixed { pt: 190.0 }, { move txt => DesktopMsg.UpdateFindQuery { text: txt } })
     }
     if s.extract_result.len() > 0u64 {
@@ -651,18 +693,18 @@ priv fn code_ink(st: Styles, hex: u32) -> ui.StyleId {
     }
 }
 
-priv fn draw_code_line(ln: CodeLine, key: str, st: Styles, mut v: ui.View<DesktopMsg>) {
+priv fn draw_code_line(text: str, ln: CodeLine, key: str, number: u64, st: Styles, mut v: ui.View<DesktopMsg>) {
     v.row("cl_$key", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-        if ln.line_num.len() > 0u64 {
-            v.text_box("cn_$key", ln.line_num, .Fixed { pt: 38.0 }, .Hug, st.mono_muted)
+        if number > 0u64 {
+            v.text_box("cn_$key", pad_line_num(number), .Fixed { pt: 38.0 }, .Hug, st.mono_muted)
         }
-        if ln.is_kv {
+        if ln.split > ln.start {
             v.row("ckv_$key", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
-                v.text("ck_$key", ln.key_part, st.mono_crimson)
-                v.text_box("cv_$key", ln.val_part, .Fill, .Hug, code_ink(st, ln.val_color))
+                v.text("ck_$key", text[ln.start..ln.split], st.mono_crimson)
+                v.text_box("cv_$key", text[ln.split..ln.end], .Fill, .Hug, code_ink(st, ln.val_color))
             }
         } else {
-            v.text_box("ct_$key", ln.raw, .Fill, .Hug, code_ink(st, ln.val_color))
+            v.text_box("ct_$key", text[ln.start..ln.end], .Fill, .Hug, code_ink(st, ln.val_color))
         }
     }
 }
@@ -670,8 +712,14 @@ priv fn draw_code_line(ln: CodeLine, key: str, st: Styles, mut v: ui.View<Deskto
 priv fn draw_body(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
     let lines = s.slots[s.selected_idx].snap.lines.view_of()
     if lines.len() == 0u64 {
-        let empty = if s.slots[s.selected_idx].snap.response is .Some(_) { "The response has no body." } else { "Press ${send_shortcut()} to send." }
-        v.text_box("empty_body", empty, .Fill, .Hug, st.dim)
+        if s.slots[s.selected_idx].snap.response.is_some() {
+            v.text_box("empty_body", "The response has no body.", .Fill, .Hug, st.dim)
+        } else if s.slots[s.selected_idx].snap.error.is_empty() {
+            let focus = shortcut("L")
+            let commands = shortcut("K")
+            v.text("empty_heading", "Response", st.section)
+            v.text_box("empty_body", "${send_shortcut()} Send    ·    $focus Edit URL or paste cURL    ·    $commands Commands", .Fill, .Hug, st.dim)
+        }
         return
     }
     let filtering = s.find_query.trim().len() > 0u64
@@ -679,7 +727,7 @@ priv fn draw_body(s: DesktopState, st: Styles, mut v: ui.View<DesktopMsg>) {
     let shown = if total > s.line_limit { s.line_limit } else { total }
     for k in 0..shown {
         let i = if filtering { s.find_hits[k] } else { k }
-        draw_code_line(lines[i], "b$i", st, mut v)
+        draw_code_line(s.slots[s.selected_idx].snap.pretty, lines[i], "b$i", i + 1u64, st, mut v)
     }
     if filtering && total == 0u64 {
         v.text_box("no_hits", "No line contains “${s.find_query.trim()}”.", .Fill, .Hug, st.dim)
@@ -715,7 +763,7 @@ priv fn draw_diff(snap: ResponseSnapshot, st: Styles, mut v: ui.View<DesktopMsg>
             .Hunk => st.mono_info
             .Context => st.mono_muted
         }
-        v.text_box("dl_$i", snap.diff_lines[i].raw, .Fill, .Hug, ink)
+        v.text_box("dl_$i", d.unified_diff[snap.diff_lines[i].start..snap.diff_lines[i].end], .Fill, .Hug, ink)
     }
     if shown < snap.diff_lines.len() {
         v.text_box("dl_more", "$shown of ${snap.diff_lines.len()} lines. Copy has all of them.", .Fill, .Hug, st.muted)
@@ -762,9 +810,9 @@ priv fn draw_bench(r: coagula.core.BenchReport, st: Styles, mut v: ui.View<Deskt
 priv fn draw_bar(key: str, label: str, count: u64, most: u64, st: Styles, mut v: ui.View<DesktopMsg>) {
     v.row("hb_$key", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 10.0, align: .Center }) { mut v =>
         v.text_box("hlb_$key", label, .Fixed { pt: 96.0 }, .Hug, st.mono_muted)
-        v.row("ht_$key", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fixed { pt: 12.0 }, style: st.bar_track }) { mut v =>
+        v.row("ht_$key", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: 12.0 }, style: st.bar_track }) { mut v =>
             if count > 0u64 {
-                let w = ((count * 360u64) / most).to_f32()
+                let w = ((count * 320u64) / most).to_f32()
                 v.rect("hf_$key", ui.Box { w: .Fixed { pt: if w < 4.0 { 4.0 } else { w } }, h: .Fill, style: st.bar_fill })
             }
         }

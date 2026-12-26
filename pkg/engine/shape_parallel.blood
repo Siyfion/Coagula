@@ -85,5 +85,12 @@ pub fn extract_json_shape_parallel(
     bytes: [u8],
     options: coagula.core.ShapeOptions,
 ) -> str needs { std.tasks.Tasks } fails { std.json.Bad } {
-    coagula.core.extract_json_shape_with(bytes, options, |from: u64, depth: u64| -> coagula.core.ArrayTail { walk_split(bytes, from, depth) })?
+    coagula.core.marked_shape(shape_preview_parallel(bytes, options)?)
+}
+
+pub fn shape_preview_parallel(
+    bytes: [u8],
+    options: coagula.core.ShapeOptions,
+) -> coagula.core.ShapePreview needs { std.tasks.Tasks } fails { std.json.Bad } {
+    coagula.core.shape_preview_with(bytes, options, |from: u64, depth: u64| -> coagula.core.ArrayTail { walk_split(bytes, from, depth) })?
 }

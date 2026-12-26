@@ -10,6 +10,22 @@ pub struct ShapeOptions {
     pub max_output_bytes: u64 = 0u64,
 }
 
+/// The value is always a UTF-8 prefix. Structured consumers report clipping separately.
+pub struct ShapePreview {
+    pub text: str,
+    pub truncated: bool = false,
+}
+
+/// Plain text has no metadata field, so reserve space for the marker inside the same budget.
+pub fn marked_shape(move preview: ShapePreview) -> str {
+    if !preview.truncated { return preview.text }
+    let marker = "... (truncated)"
+    let n = preview.text.len()
+    if n < marker.len() { return marker[0..std.num.min(n, 3u64)].clone() }
+    let cut = preview.text.floor_char_boundary(n - marker.len())
+    "${preview.text[0..cut]}$marker"
+}
+
 priv struct MergedField {
     pub key: str,
     pub present_count: u64,
@@ -30,7 +46,11 @@ priv fn fail_bad_json() fails { std.json.Bad } {
 /// `sample_array_elems` items in arrays to detect optional (`?`) and nullable (`| null`)
 /// fields on sparse real-world APIs.
 pub fn extract_json_shape(bytes: [u8], options: ShapeOptions = ShapeOptions {}) -> str fails { std.json.Bad } {
-    extract_json_shape_with(bytes, options, |from: u64, depth: u64| -> ArrayTail { walk_array_tail(bytes, from, depth, std.u64.MAX) })?
+    marked_shape(shape_preview(bytes, options)?)
+}
+
+pub fn shape_preview(bytes: [u8], options: ShapeOptions) -> ShapePreview fails { std.json.Bad } {
+    shape_preview_with(bytes, options, |from: u64, depth: u64| -> ArrayTail { walk_array_tail(bytes, from, depth, std.u64.MAX) })?
 }
 
 /// Where a walk over array elements stopped, and how many whole elements it validated.
@@ -93,23 +113,29 @@ pub fn extract_json_shape_with(
     options: ShapeOptions,
     tail: (u64, u64) -> ArrayTail,
 ) -> str fails { std.json.Bad } {
+    marked_shape(shape_preview_with(bytes, options, tail)?)
+}
+
+pub fn shape_preview_with(
+    bytes: [u8],
+    options: ShapeOptions,
+    tail: (u64, u64) -> ArrayTail,
+) -> ShapePreview fails { std.json.Bad } {
     let out = std.bytes.Bytes.with_capacity(256u64)
     let at = std.json.skip_ws(bytes, 0u64)
     if at >= bytes.len() {
         fail_bad_json()?
     }
     write_shape_at(bytes, mut at, 0u64, options, tail, mut out)?
+    if std.json.skip_ws(bytes, at) != bytes.len() {
+        fail_bad_json()?
+    }
     let text = out.into_str() ?? ""
     if options.max_output_bytes > 0u64 && text.len() > options.max_output_bytes {
-        let tb: [u8] = text
-        let cut = options.max_output_bytes
-        while cut > 0u64 && (tb[cut] & 192u8) == 128u8 {
-            cut -= 1u64
-        }
-        let head = std.text.from_utf8_slice(tb[0..cut]) ?? ""
-        return "$head\n... (shape truncated at ${options.max_output_bytes} bytes; use max_depth or coagula_inspect path)"
+        let end = text.floor_char_boundary(options.max_output_bytes)
+        return ShapePreview { text: text[0..end].clone(), truncated: true }
     }
-    text
+    ShapePreview { text }
 }
 
 priv fn push_indent(mut out: std.bytes.Bytes, depth: u64) {
@@ -352,7 +378,7 @@ priv fn write_shape_at(
     if at >= n {
         fail_bad_json()?
     }
-    if options.max_output_bytes > 0u64 && out.len() > options.max_output_bytes + 64u64 {
+    if options.max_output_bytes > 0u64 && out.len() > options.max_output_bytes && out.len() - options.max_output_bytes > 64u64 {
         std.json.skip_value_at(bytes, mut at, depth)?
         return
     }
@@ -651,24 +677,30 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
                 if idx > 0u64 {
                     out.push_byte(44u8)
                 }
-                // An element without the field yields null, so results still line up with the array.
-                match try extract_path_at(bytes, at, path, b, rest_pos) {
-                    .Ok(val) => {
-                        any_found = true
-                        out.push_str(val)
-                    }
-                    .Err(e) => {
-                        if !(e is .NotFound { .. }) {
-                            fail e
-                        }
-                        if first_miss is .None {
-                            first_miss = .Some(e)
-                        }
-                        out.push_str("null")
-                    }
-                }
+                let start_at = at
                 try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
                     e => fail .BadJson { message: e.format() }
+                }
+                if rest_pos == b.len() {
+                    any_found = true
+                    out.push_bytes(bytes[start_at..at])
+                } else {
+                    // An element without the field yields null, so results still line up with the array.
+                    match try extract_path_at(bytes, start_at, path, b, rest_pos) {
+                        .Ok(val) => {
+                            any_found = true
+                            out.push_str(val)
+                        }
+                        .Err(e) => {
+                            if !(e is .NotFound { .. }) {
+                                fail e
+                            }
+                            if first_miss is .None {
+                                first_miss = .Some(e)
+                            }
+                            out.push_str("null")
+                        }
+                    }
                 }
                 idx += 1u64
                 at = std.json.skip_ws(bytes, at)
@@ -718,16 +750,20 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
             let idx: u64 = 0u64
             let first = true
             while !has_to || idx < s_to {
+                let start_at = at
+                try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
+                    e => fail .BadJson { message: e.format() }
+                }
                 if idx >= s_from {
                     if !first {
                         out.push_byte(44u8)
                     }
                     first = false
-                    let val = extract_path_at(bytes, at, path, b, rest_pos)?
-                    out.push_str(val)
-                }
-                try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
-                    e => fail .BadJson { message: e.format() }
+                    if rest_pos == b.len() {
+                        out.push_bytes(bytes[start_at..at])
+                    } else {
+                        out.push_str(extract_path_at(bytes, start_at, path, b, rest_pos)?)
+                    }
                 }
                 idx += 1u64
                 if has_to && idx >= s_to {

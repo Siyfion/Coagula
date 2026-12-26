@@ -11,7 +11,7 @@ Generate the voiceover **first**, download the `.wav`, and then lock every Blood
 Speak in a calm, dry, understated, matter-of-fact tech-founder tone — like a quiet, confident demo narration with zero hype or salesperson energy. Keep a brisk, crisp conversational pace (~155 words per minute) with a clean, full 1-second pause at every line break. Pronounce "Coagula" as "co-AG-yoo-la", "jq" as "J-Q", "oha" as "OH-ha", "SSRF" as "S-S-R-F", "MCP" as "M-C-P", "TOML" as "TOM-el", and "coagula dot dev" cleanly.
 ```
 
-## Updated Script *(Fresh Verified macOS M4 Max + Windows i9-14900K Numbers)*
+## Updated script for macOS M4 Max and Windows i9-14900K
 ```text
 We built an API workbench in Blood.
 
@@ -23,9 +23,9 @@ Electron API clients take three hundred fifty megabytes.
 
 Coagula is about eleven megabytes — around thirty-two times smaller.
 
-Give it twenty megabytes of JSON. It scans the schema in one pass — nineteen times faster than C jq on macOS, twenty-four times faster on Windows.
+Give it twenty megabytes of JSON. It scans the schema in one pass — about eighteen and a half times as fast as C jq on macOS, twenty-four times as fast on Windows.
 
-Its built-in load bench pushes two hundred five thousand requests a second on an M4 Max — and six hundred ninety thousand on Windows. Over one point three to one point six times faster than Rust oha, with zero unsafe code.
+Its built-in load bench pushes two hundred three thousand requests a second on an M4 Max — and six hundred ninety thousand on Windows. Over one point three to one point six times faster than Rust oha, with zero unsafe code.
 
 Same binary ships a thirteen-tool MCP server that redacts secrets and blocks SSRF, right beside a native GPU workbench.
 
@@ -34,15 +34,17 @@ CLI, GPU UI, terminal UI, MCP, load bench, and Git TOML — one binary.
 Coagula. Open source, MIT. Download it at coagula dot dev.
 ```
 
-## Reference Numbers Behind Every Line (Like-for-Like `bench/local_server.c`)
+## Benchmark references
+
+Both measurements use `bench/local_server.c` for HTTP. The macOS figures are from Coagula 0.2.0. The Windows figures come from the previous build. See the [benchmark notes](../README.md#benchmarks) for setup and scope.
 
 | Metric | macOS arm64 (M4 Max) | Windows x86-64 (i9-14900K) |
 | --- | --- | --- |
 | Single all-in-one binary | **10.53 MiB** (`43%` < `xh+oha+jq`) | **11.13 MiB** (`40%` < `xh+oha+jq`) |
-| 20 MiB JSON `--shape` (150k records) | **9.86 ms** (**19.2×** `jq`) | **15.39 ms** (**24.0×** `jq`, **163.0×** PowerShell) |
-| Single local HTTP GET (31 rounds) | **4.60 ms** (**1.41×** `xh`) | **8.70 ms** (**1.31×** `xh`) |
-| Sustained load (`-n 100k -c 32`, 5 rounds) | **205,315 req/s** (**1.38×** `oha`) | **689,807 req/s** (**1.59×** `oha`, p50 `0.031 ms`) |
-| GPU Desktop UI RSS | **97.9 MiB** | **106.2 MiB** |
+| 19.46 MiB JSON `--shape` (150k records) | **10.20 ms** (**18.5×** `jq`) | **15.39 ms** (**24.0×** `jq`, **163.0×** PowerShell) |
+| Single local HTTP GET (31 rounds) | **4.83 ms** (**1.41×** `xh`) | **8.70 ms** (**1.31×** `xh`) |
+| Sustained load (`-n 100k -c 32`, 5 rounds) | **203,170 req/s** (**1.35×** `oha`) | **689,807 req/s** (**1.59×** `oha`, p50 `0.031 ms`) |
+| GPU desktop memory | Not measured in this run | **106.23 MiB** working set |
 
 ## After Generating the Audio
 Download the `.wav` from Google AI Studio and save it to:

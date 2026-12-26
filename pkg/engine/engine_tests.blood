@@ -228,3 +228,19 @@ test "a failed load test says why" {
         assert bad.first_error.contains("invalid URL")
     }
 }
+
+test "combining uneven batches counts failed and unsent requests and preserves exact latencies" {
+    let a = Batch {}
+    let b = Batch { why: "closed" }
+    for ns in [20u64, 5u64] {
+        record_sample(mut a, BenchSample { ok: true, status: 200u16, latency_ns: ns, bytes: 10u64 })
+    }
+    record_sample(mut b, BenchSample { ok: true, status: 200u16, latency_ns: 15u64, bytes: 8u64 })
+    record_sample(mut b, BenchSample { ok: true, status: 429u16, latency_ns: 10u64, bytes: 2u64 })
+    record_sample(mut b, BenchSample { ok: false, status: 0u16, latency_ns: 200u64, bytes: 0u64 })
+    let batches: Vec<Batch> = [a, b]
+    let r = finalize_bench(coagula.core.RequestSpec.new(.Get, "http://local/"), 2u64, 6u64, 1000u64, batches.view_of())
+    assert r.succeeded == 4u64 && r.transport_errors == 2u64
+    assert r.total_bytes == 30u64 && r.http_2xx == 3u64 && r.rate_limited_429 == 1u64
+    assert r.p50_ns == 10u64 && r.max_ns == 20u64 && r.first_error == "closed"
+}

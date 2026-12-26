@@ -112,6 +112,15 @@ pub fn parse_collection_toml(text: str) -> Collection fails { CollectionError } 
                     req.headers.push(Header { name: h.name.clone(), value: h.value.clone(), enabled: false })
                 }
             }
+            if item.get_array("header") is .Some(rows) {
+                for row in rows {
+                    req.headers.push(Header {
+                        name: row.get_str("name") ?? "",
+                        value: row.get_str("value") ?? "",
+                        enabled: row.get_bool("enabled") ?? true,
+                    })
+                }
+            }
             col.requests.push(req)
         }
     }
@@ -151,6 +160,24 @@ priv fn write_headers(mut out: std.bytes.Bytes, table: str, headers: [Header], e
         toml.write_toml_basic_str(mut out, h.value)
         out.push_byte(10u8)
     }
+}
+
+/// Repeated field names cannot be represented by duplicate TOML keys.
+priv fn write_request_headers(mut out: std.bytes.Bytes, headers: [Header]) {
+    let seen = Set.new<str>()
+    for h in headers {
+        if !seen.insert(h.name.clone()) {
+            for row in headers {
+                out.push_str("[[request.header]]\n")
+                write_str_field(mut out, "name", row.name)
+                write_str_field(mut out, "value", row.value)
+                if !row.enabled { out.push_str("enabled = false\n") }
+            }
+            return
+        }
+    }
+    write_headers(mut out, "request.headers", headers, true)
+    write_headers(mut out, "request.disabled_headers", headers, false)
 }
 
 priv fn write_workflow(mut out: std.bytes.Bytes, wf: WorkflowSpec) {
@@ -273,8 +300,7 @@ pub fn serialize_collection_toml(col: Collection) -> str {
         if !req.follow_redirects {
             out.push_str("follow_redirects = false\n")
         }
-        write_headers(mut out, "request.headers", req.headers.view_of(), true)
-        write_headers(mut out, "request.disabled_headers", req.headers.view_of(), false)
+        write_request_headers(mut out, req.headers.view_of())
     }
     for wf in col.workflows {
         write_workflow(mut out, wf)
@@ -382,19 +408,17 @@ priv fn write_filtered_json(
 /// Normalizes a JSON body (pretty-printed, with optional ignored keys/paths removed).
 /// Falls back to the raw text for non-JSON payloads.
 pub fn normalize_json_for_diff(raw: str, ignore_fields: [str]) -> str {
-    let source = if ignore_fields.len() > 0u64 {
-        let rb: [u8] = raw
-        let filtered = std.bytes.Bytes.with_capacity(rb.len())
-        let ok = try {
-            write_filtered_json(std.json.Cursor.new(rb), "", ignore_fields, mut filtered)?
-            true
-        } catch {
-            std.json.Bad { .. } => false
-        }
-        if ok { filtered.to_str() ?? raw.clone() } else { raw.clone() }
-    } else {
-        raw.clone()
+    if ignore_fields.len() == 0u64 {
+        return try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw.clone() }
     }
+    let rb: [u8] = raw
+    let filtered = std.bytes.Bytes.with_capacity(rb.len())
+    try {
+        write_filtered_json(std.json.Cursor.new(rb), "", ignore_fields, mut filtered)?
+    } catch {
+        std.json.Bad { .. } => return raw.clone()
+    }
+    let source = filtered.into_str() ?? raw.clone()
     try { std.json.format_pretty(source)? } catch { std.json.Bad { .. } => source }
 }
 
@@ -408,6 +432,22 @@ pub fn diff_responses_with_options(
     ignore_fields: [str],
     max_diff_bytes: u64,
 ) -> ResponseDiff {
+    // Identical bytes cannot produce a body diff, even with ignored fields.
+    let result = ResponseDiff {
+        left_status: left.status,
+        right_status: right.status,
+        left_total_ns: left.timing.total_ns,
+        right_total_ns: right.timing.total_ns,
+        status_changed: left.status != right.status,
+        body_changed: false,
+        added_lines: 0u64,
+        deleted_lines: 0u64,
+        truncated: false,
+        unified_diff: "",
+    }
+    if left.is_binary == right.is_binary && std.bytes.eq(left.body.view_of(), right.body.view_of()) {
+        return result
+    }
     let left_norm = normalize_json_for_diff(left.body_text(), ignore_fields)
     let right_norm = normalize_json_for_diff(right.body_text(), ignore_fields)
 
@@ -433,18 +473,12 @@ pub fn diff_responses_with_options(
         unified = "$head\n... (diff truncated at $max_diff_bytes bytes)"
     }
 
-    ResponseDiff {
-        left_status: left.status,
-        right_status: right.status,
-        left_total_ns: left.timing.total_ns,
-        right_total_ns: right.timing.total_ns,
-        status_changed: left.status != right.status,
-        body_changed: cmp.changed(a_bytes, b_bytes),
-        added_lines: st.added,
-        deleted_lines: st.deleted,
-        truncated,
-        unified_diff: unified,
-    }
+    result.body_changed = cmp.changed(a_bytes, b_bytes)
+    result.added_lines = st.added
+    result.deleted_lines = st.deleted
+    result.truncated = truncated
+    result.unified_diff = unified
+    result
 }
 
 /// Computes a structural diff between two HTTP responses, pretty-formatting JSON bodies

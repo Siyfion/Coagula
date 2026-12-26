@@ -2,6 +2,8 @@
 
 The 68-second 1080p60 launch announcement film for **Coagula** is authored 100% in Blood using [Bloodshot](https://github.com/anomalyco/bloodshot) — combining Bloodshot's native `InkWater` backdrop, `CausticDrop` ruby-glass shader, volumetric `OpticalBeam` laser scans, `CausticBar` hatched benchmark bars, and `CinemaGrade.crimson_cinema()` 35mm halation/bloom, locked millisecond-for-millisecond to the `Algieba` voiceover + Gothic Cathedral Choir `"COAGULA"` drop.
 
+The film shows the launch build. See the [current benchmarks](../README.md#benchmarks) and [desktop screenshot](../docs/workbench-macos.png) for the latest version.
+
 ## Film Structure (68.0 s · 120 BPM · 4,080 Frames @ 1920×1080 60fps)
 
 | Act | Time | Content |

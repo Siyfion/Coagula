@@ -62,6 +62,15 @@ pub struct Slot {
     pub saved: Option<coagula.core.RequestSpec> = .None,
     /// The name workflows know this request by, so a rename can carry over to them.
     pub ref_name: str = "",
+    pub new_param_key: str = "",
+    pub new_param_val: str = "",
+    pub new_hdr_key: str = "",
+    pub new_hdr_val: str = "",
+    pub gql_query: str = "",
+    pub gql_vars: str = "",
+    pub gql_error: str = "",
+    pub diff_url: str = "",
+    pub diff_ignore: str = "",
     pub snap: ResponseSnapshot = ResponseSnapshot {},
 }
 
@@ -175,17 +184,8 @@ pub struct DesktopState {
     pub palette_query: str = "",
     pub palette_sel: u64 = 0u64,
     pub confirm_quit: bool = false,
-    pub new_param_key: str = "",
-    pub new_param_val: str = "",
-    pub new_hdr_key: str = "",
-    pub new_hdr_val: str = "",
     pub new_env_key: str = "",
     pub new_env_val: str = "",
-    pub gql_query: str = "",
-    pub gql_vars: str = "",
-    pub gql_error: str = "",
-    pub diff_url: str = "",
-    pub diff_ignore: str = "",
     pub bench_n_text: str = "100",
     pub bench_c_text: str = "16",
     pub extract_query: str = "",
@@ -293,22 +293,45 @@ priv fn slot_index(s: DesktopState, id: u64) -> Option<u64> {
 // ---------------------------------------------------------------------------------------------
 // Derived state
 
-priv fn refresh_dirty(mut s: DesktopState) {
-    let flags = Vec.with_capacity<bool>(s.slots.len())
-    let any = s.env_dirty || s.slots.len() != s.saved_ids.len()
-    for i in 0..s.slots.len() {
-        let same = if s.slots[i].saved is .Some(old) { old == s.collection.requests[i] } else { false }
-        if !same || i >= s.saved_ids.len() || s.saved_ids[i] != s.slots[i].id {
-            any = true
-        }
-        flags.push(!same)
+priv fn request_dirty(s: DesktopState, i: u64) -> bool {
+    if !s.slots[i].gql_error.is_empty() { return true }
+    if s.slots[i].saved is .Some(old) { old != s.collection.requests[i] } else { true }
+}
+
+/// Ordinary edits only need to compare the active request with its saved copy.
+/// Selection, insertion, deletion and saving rebuild the flags in collection order.
+priv fn refresh_dirty(mut s: DesktopState, selected_only: bool = false) {
+    if selected_only {
+        s.dirty_flags[s.selected_idx] = request_dirty(s, s.selected_idx)
+    } else {
+        let flags = Vec.with_capacity<bool>(s.slots.len())
+        for i in 0..s.slots.len() { flags.push(request_dirty(s, i)) }
+        s.dirty_flags = flags
     }
-    s.dirty_flags = flags
-    s.any_dirty = any
+    s.any_dirty = s.env_dirty || s.slots.len() != s.saved_ids.len() || s.dirty_flags.contains(true)
+    if !s.any_dirty {
+        for i in 0..s.slots.len() {
+            if s.saved_ids[i] != s.slots[i].id {
+                s.any_dirty = true
+                break
+            }
+        }
+    }
+}
+
+/// Shell quoting visits the whole body. Only do this when the cURL tab needs it.
+priv fn refresh_curl(mut s: DesktopState) {
+    if s.active_tab == .Curl {
+        let req = selected(s)
+        req.url = coagula.core.join_base_url(s.collection.base_url, req.url)
+        s.curl = coagula.core.to_curl(req)
+    } else {
+        s.curl = ""
+    }
 }
 
 priv fn refresh_request_view(mut s: DesktopState) {
-    let req = selected(s)
+    let req = s.collection.requests[s.selected_idx]
     s.params = query_params(req.url)
     let full = coagula.core.join_base_url(s.collection.base_url, req.url)
     if full.contains("{{") {
@@ -319,18 +342,20 @@ priv fn refresh_request_view(mut s: DesktopState) {
     } else {
         s.url_preview = ""
     }
-    s.body_note = if looks_like_broken_json(req.body) { "Not valid JSON" } else { "" }
-    req.url = full
-    s.curl = coagula.core.to_curl(req)
+    refresh_curl(mut s)
 }
 
 /// Only flags bodies that are plainly meant as JSON: a form body or an unquoted `{{VAR}}` is fine.
 priv fn looks_like_broken_json(body: str) -> bool {
-    let t = body.trim()
-    if !(t.starts_with("{") || t.starts_with("[")) || t.contains("{{") {
+    let b: [u8] = body
+    let at = std.json.skip_ws(b, 0u64)
+    if at == b.len() || (b[at] != 123u8 && b[at] != 91u8) || body.contains("{{") {
         return false
     }
-    try { let _ = std.json.format_pretty(t)?; false } catch { std.json.Bad { .. } => true }
+    try {
+        std.json.skip_value(b, mut at)?
+        std.json.skip_ws(b, at) != b.len()
+    } catch { std.json.Bad { .. } => true }
 }
 
 priv fn refresh_find(mut s: DesktopState) {
@@ -339,7 +364,7 @@ priv fn refresh_find(mut s: DesktopState) {
     if needle.len() > 0u64 {
         let lines = s.slots[s.selected_idx].snap.lines.view_of()
         for i in 0..lines.len() {
-            if coagula.core.ascii_contains_ignore_case(lines[i].raw, needle) {
+            if coagula.core.ascii_contains_ignore_case(s.slots[s.selected_idx].snap.pretty[lines[i].start..lines[i].end], needle) {
                 hits.push(i)
             }
         }
@@ -351,7 +376,7 @@ priv fn refresh_find(mut s: DesktopState) {
 priv fn edited(mut s: DesktopState) {
     s.slots[s.selected_idx].snap.error = ""
     refresh_request_view(mut s)
-    refresh_dirty(mut s)
+    refresh_dirty(mut s, true)
 }
 
 priv fn select_request(mut s: DesktopState, idx: u64) {
@@ -360,18 +385,14 @@ priv fn select_request(mut s: DesktopState, idx: u64) {
     }
     settle_names(mut s)
     s.selected_idx = idx
-    let req = selected(s)
-    s.gql_error = ""
-    if coagula.core.parse_graphql_body(req.body) is .Some(pair) {
-        s.gql_query = pair.0
-        s.gql_vars = pair.1
+    s.body_note = if looks_like_broken_json(s.collection.requests[idx].body) { "Not valid JSON" } else { "" }
+    if s.slots[idx].gql_error.is_empty() {
+        sync_graphql(mut s)
+    }
+    if !s.slots[idx].gql_query.is_empty() || !s.slots[idx].gql_error.is_empty() {
         s.req_tab = .GraphQl
-    } else {
-        s.gql_query = ""
-        s.gql_vars = ""
-        if s.req_tab == .GraphQl {
-            s.req_tab = if req.body.len() > 0u64 { RequestTab.Body } else { RequestTab.Headers }
-        }
+    } else if s.req_tab == .GraphQl {
+        s.req_tab = if s.collection.requests[idx].body.len() > 0u64 { RequestTab.Body } else { RequestTab.Headers }
     }
     s.extract_result = ""
     s.line_limit = LINES_FIRST
@@ -394,7 +415,7 @@ priv fn name_taken(s: DesktopState, name: str, except: u64) -> bool {
 
 /// True when two requests share the selected request's name: the CLI and agents would only find one.
 pub fn selected_name_clashes(s: DesktopState) -> bool {
-    name_taken(s, s.collection.requests[s.selected_idx].name, s.selected_idx)
+    name_taken(s, s.collection.requests[s.selected_idx].name.trim(), s.selected_idx)
 }
 
 priv fn fresh_name(s: DesktopState, base: str) -> str {
@@ -409,32 +430,34 @@ priv fn fresh_name(s: DesktopState, base: str) -> str {
     "${base}_$n"
 }
 
-/// Finishes a rename: an emptied name goes back to the old one, and workflow steps that ran the
-/// request under its old name follow it to the new one.
+/// Keep the original workflow bindings while a name collision is being resolved.
+/// Apply the resulting renames together, so A → B and B → C never turns A into C.
 priv fn settle_names(mut s: DesktopState) {
+    let renamed = Map.new<str, str>()
     for i in 0..s.slots.len() {
-        let old = s.slots[i].ref_name.clone()
+        let old = s.slots[i].ref_name
         let now = s.collection.requests[i].name.trim()
-        if now == old {
-            continue
+        if now.is_empty() {
+            s.collection.requests[i].name = old.clone()
+        } else {
+            if !old.is_empty() && now != old { renamed.insert(old.clone(), now.clone()) }
+            if now != s.collection.requests[i].name { s.collection.requests[i].name = now }
         }
-        if now.len() == 0u64 {
-            s.collection.requests[i].name = old
-            continue
-        }
-        if name_taken(s, now, i) {
-            continue
-        }
-        if old.len() > 0u64 && !name_taken(s, old, i) {
-            for w in 0..s.collection.workflows.len() {
-                for k in 0..s.collection.workflows[w].steps.len() {
-                    if s.collection.workflows[w].steps[k].request == old {
-                        s.collection.workflows[w].steps[k].request = now.clone()
-                    }
-                }
+    }
+    if renamed.len() == 0u64 { return }
+    let seen = Set.new<str>()
+    for r in s.collection.requests {
+        if !seen.insert(r.name.clone()) { return }
+    }
+    for wf in mut s.collection.workflows {
+        for step in mut wf.steps {
+            if renamed.lookup(step.request) is .Some(name) {
+                step.request = name
             }
         }
-        s.slots[i].ref_name = now
+    }
+    for i in 0..s.slots.len() {
+        s.slots[i].ref_name = s.collection.requests[i].name.clone()
     }
 }
 
@@ -706,6 +729,19 @@ priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
 
 priv fn save_collection(mut s: DesktopState) -> bool needs { std.sys.Fs } {
     settle_names(mut s)
+    let names = Set.new<str>()
+    for i in 0..s.slots.len() {
+        let name = s.collection.requests[i].name.clone()
+        if !s.slots[i].gql_error.is_empty() {
+            select_request(mut s, i)
+            s.notice = "Fix the GraphQL variables in $name before saving."
+            return false
+        }
+        if !names.insert(name.clone()) {
+            s.notice = "Two requests are named $name. Rename one before saving."
+            return false
+        }
+    }
     let target = if s.collection_path.len() > 0u64 { s.collection_path.clone() } else { free_path(s.collection.name) }
     let text = coagula.core.serialize_collection_toml(s.collection)
     try { std.sys.Fs.write(target, std.bytes.of_str(text))? } catch {
@@ -730,23 +766,38 @@ priv fn save_collection(mut s: DesktopState) -> bool needs { std.sys.Fs } {
 // ---------------------------------------------------------------------------------------------
 // GraphQL
 
+/// A raw body edit replaces any unfinished GraphQL draft for this request.
+priv fn sync_graphql(mut s: DesktopState) {
+    let i = s.selected_idx
+    s.slots[i].gql_error = ""
+    if coagula.core.parse_graphql_body(s.collection.requests[i].body) is .Some(pair) {
+        s.slots[i].gql_query = pair.0
+        s.slots[i].gql_vars = pair.1
+    } else {
+        s.slots[i].gql_query = ""
+        s.slots[i].gql_vars = ""
+    }
+}
+
 /// Keeps the request body in step with the query and variables fields, so Send sends what is shown.
 priv fn apply_graphql(mut s: DesktopState) {
     let i = s.selected_idx
+    s.body_note = ""
     let operation = coagula.core.graphql_operation_name(s.collection.requests[i].body)
-    if s.gql_query.trim().len() == 0u64 && s.gql_vars.trim().len() == 0u64 {
+    if s.slots[i].gql_query.trim().len() == 0u64 && s.slots[i].gql_vars.trim().len() == 0u64 {
         s.collection.requests[i].body = ""
-        s.gql_error = ""
+        s.slots[i].gql_error = ""
         edited(mut s)
         return
     }
-    let body = try { coagula.core.build_graphql_body(s.gql_query, s.gql_vars, operation)? } catch {
+    let body = try { coagula.core.build_graphql_body(s.slots[i].gql_query, s.slots[i].gql_vars, operation)? } catch {
         coagula.core.GraphQlError.InvalidVariables { .. } => {
-            s.gql_error = "Variables are not valid JSON yet"
+            s.slots[i].gql_error = "Variables must be a JSON object"
+            refresh_dirty(mut s, true)
             return
         }
     }
-    s.gql_error = ""
+    s.slots[i].gql_error = ""
     s.collection.requests[i].method = .Post
     if s.collection.requests[i].header_value("content-type") is .None {
         s.collection.requests[i].add_header("Content-Type", "application/json")
@@ -767,30 +818,36 @@ pub fn palette_items(s: DesktopState) -> Vec<PaletteItem> {
         PaletteItem { label: "Delete request", detail: "", msg: .DeleteRequest { idx: s.selected_idx } },
         PaletteItem { label: "Next environment", detail: "", msg: .NextEnv },
         PaletteItem { label: "Copy this tab", detail: "", msg: .Copy { what: .Tab } },
-        PaletteItem { label: "Compare responses", detail: "", msg: .SetTab { tab: .Diff } },
-        PaletteItem { label: "Load test", detail: "", msg: .SetTab { tab: .Bench } },
+        PaletteItem { label: "Focus URL", detail: shortcut("L"), msg: .FocusUrl },
+        PaletteItem { label: "Response body", detail: shortcut("1"), msg: .SetTab { tab: .Body } },
+        PaletteItem { label: "JSON shape", detail: shortcut("2"), msg: .SetTab { tab: .Shape } },
+        PaletteItem { label: "Response headers", detail: shortcut("3"), msg: .SetTab { tab: .Headers } },
+        PaletteItem { label: "View cURL", detail: shortcut("6"), msg: .SetTab { tab: .Curl } },
+        PaletteItem { label: "History", detail: "", msg: .SetSidebar { mode: .History } },
+        PaletteItem { label: "Environment variables", detail: "", msg: .SetSidebar { mode: .Env } },
+        PaletteItem { label: "Compare responses", detail: shortcut("4"), msg: .SetTab { tab: .Diff } },
+        PaletteItem { label: "Load test", detail: shortcut("5"), msg: .SetTab { tab: .Bench } },
     ]
-    let requests: Vec<PaletteItem> = []
-    for i in 0..s.collection.requests.len() {
-        let r = s.collection.requests[i]
-        requests.push(PaletteItem {
-            label: r.name.clone(),
-            detail: "${r.method.as_str()} ${r.url}",
-            msg: .SelectRequest { idx: i },
-        })
-    }
-    // With nothing typed the actions come first; a query is far more often a request's name.
+    // Prefer actions with no query and request matches when typing.
+    let query = s.palette_query.trim()
     let out: Vec<PaletteItem> = []
-    let typed = s.palette_query.trim().len() > 0u64
-    if !typed {
+    if query.is_empty() {
         for it in all { out.push(it.clone()) }
     }
-    for it in requests {
-        if fuzzy_matches(s.palette_query.trim(), "${it.label} ${it.detail}") { out.push(it.clone()) }
+    for i in 0..s.collection.requests.len() {
+        let r = s.collection.requests[i]
+        let detail = "${r.method.as_str()} ${r.url}"
+        if query.is_empty() || fuzzy_matches(query, "${r.name} $detail") {
+            out.push(PaletteItem {
+                label: r.name.clone(),
+                detail,
+                msg: .SelectRequest { idx: i },
+            })
+        }
     }
-    if typed {
+    if !query.is_empty() {
         for it in all {
-            if fuzzy_matches(s.palette_query.trim(), it.label) { out.push(it.clone()) }
+            if fuzzy_matches(query, it.label) { out.push(it.clone()) }
         }
     }
     out
@@ -850,6 +907,11 @@ priv fn start_job(
     if s.busy is .Some(_) {
         return
     }
+    if !s.slots[s.selected_idx].gql_error.is_empty() {
+        s.req_tab = .GraphQl
+        s.slots[s.selected_idx].snap.error = s.slots[s.selected_idx].gql_error.clone()
+        return
+    }
     let env = s.current_env()
     let unset = coagula.core.hydrate_os_env(mut env)
     let req = selected(s)
@@ -857,7 +919,7 @@ priv fn start_job(
     s.job_seq += 1u64
     s.slots[s.selected_idx].snap.error = ""
     s.outbox = .Some(Job { id: s.job_seq, slot: s.slots[s.selected_idx].id, req, env, unset_env: unset, kind })
-    s.busy = .Some(Busy { id: s.job_seq, label: label.clone(), started_ns: std.sys.Clock.now() })
+    s.busy = .Some(Busy { id: s.job_seq, label: "$label ${s.collection.requests[s.selected_idx].name}", started_ns: std.sys.Clock.now() })
     s.status_line = "$label…"
     cmds.after(std.time.millis(POLL_MS), .Poll)
 }
@@ -888,19 +950,14 @@ pub fn finish_job(mut s: DesktopState, move done: JobDone) needs { std.sys.Clock
             let r = outcome.response
             s.status_line = "${r.status} ${r.status_text}  ·  ${coagula.core.format_duration_ns(r.timing.total_ns)}  ·  ${coagula.core.format_bytes(r.size_bytes)}"
             record_history(mut s, outcome)
-            let snap = ResponseSnapshot {
-                response: .Some(outcome.response.clone()),
-                pretty,
-                lines,
-                shape,
-                shape_lines,
-                diff: s.slots[at].snap.diff.clone(),
-                diff_lines: s.slots[at].snap.diff_lines.clone(),
-                bench: s.slots[at].snap.bench.clone(),
-                error: graphql_error,
-                warning,
-            }
-            s.slots[at].snap = snap
+            // The comparison and load report belong to separate tabs and stay in place.
+            s.slots[at].snap.response = .Some(outcome.response)
+            s.slots[at].snap.pretty = pretty
+            s.slots[at].snap.lines = lines
+            s.slots[at].snap.shape = shape
+            s.slots[at].snap.shape_lines = shape_lines
+            s.slots[at].snap.error = graphql_error
+            s.slots[at].snap.warning = warning
             if s.sidebar_mode == .History {
                 s.history_entries = load_history(mut s)
             }
@@ -910,6 +967,7 @@ pub fn finish_job(mut s: DesktopState, move done: JobDone) needs { std.sys.Clock
                 refresh_find(mut s)
                 if s.active_tab == .Bench || s.active_tab == .Diff || s.active_tab == .Curl {
                     s.active_tab = .Body
+                    s.curl = ""
                 }
             }
         }
@@ -925,10 +983,12 @@ pub fn finish_job(mut s: DesktopState, move done: JobDone) needs { std.sys.Clock
         .Failed { what, message } => {
             // The old response is not what this request returns now, so it must not stay on screen.
             if what == FAILED_SEND {
-                let diff = s.slots[at].snap.diff.clone()
-                let diff_lines = s.slots[at].snap.diff_lines.clone()
-                let bench = s.slots[at].snap.bench.clone()
-                s.slots[at].snap = ResponseSnapshot { diff, diff_lines, bench }
+                s.slots[at].snap.response = .None
+                s.slots[at].snap.pretty = ""
+                s.slots[at].snap.lines = []
+                s.slots[at].snap.shape = ""
+                s.slots[at].snap.shape_lines = []
+                s.slots[at].snap.warning = ""
                 if here {
                     s.extract_result = ""
                     refresh_find(mut s)
@@ -937,6 +997,9 @@ pub fn finish_job(mut s: DesktopState, move done: JobDone) needs { std.sys.Clock
             s.slots[at].snap.error = message
             s.status_line = what
         }
+    }
+    if !here {
+        s.status_line = "${s.collection.requests[at].name}  ·  ${s.status_line}"
     }
 }
 
@@ -984,11 +1047,11 @@ pub fn on_desktop(
         .UpdateFilter { text } => s.filter = text
         .UpdateName { text } => {
             s.collection.requests[sel].name = text
-            refresh_dirty(mut s)
+            refresh_dirty(mut s, true)
         }
         .UpdateUrl { text } => {
             // Several characters at once is a paste; typing "curl " by hand waits for Enter.
-            if is_curl(text) && text.len() > s.collection.requests[sel].url.len() + 1u64 {
+            if is_curl(text) && text.trim().len() > 5u64 && (!is_curl(s.collection.requests[sel].url) || text.len() > s.collection.requests[sel].url.len() + 1u64) {
                 import_curl(mut s, text)
                 return
             }
@@ -1006,6 +1069,8 @@ pub fn on_desktop(
         .FocusUrl => cmds.focus(url_field())
         .UpdateBody { text } => {
             s.collection.requests[sel].body = text
+            s.body_note = if looks_like_broken_json(s.collection.requests[sel].body) { "Not valid JSON" } else { "" }
+            sync_graphql(mut s)
             edited(mut s)
         }
         .EditParamKey { idx, text } => {
@@ -1022,15 +1087,15 @@ pub fn on_desktop(
                 edited(mut s)
             }
         }
-        .UpdateParamKey { text } => s.new_param_key = text
-        .UpdateParamVal { text } => s.new_param_val = text
+        .UpdateParamKey { text } => s.slots[sel].new_param_key = text
+        .UpdateParamVal { text } => s.slots[sel].new_param_val = text
         .AddParam => {
-            let k = s.new_param_key.trim()
+            let k = s.slots[sel].new_param_key.trim()
             if k.len() > 0u64 {
-                let url = set_query_param(s.collection.requests[sel].url, s.params.len(), .Some((k, s.new_param_val.trim())))
+                let url = set_query_param(s.collection.requests[sel].url, s.params.len(), .Some((k, s.slots[sel].new_param_val.trim())))
                 s.collection.requests[sel].url = url
-                s.new_param_key = ""
-                s.new_param_val = ""
+                s.slots[sel].new_param_key = ""
+                s.slots[sel].new_param_val = ""
                 edited(mut s)
                 cmds.focus(composer_id().child("add_qp").child("qp_k"))
             }
@@ -1045,14 +1110,14 @@ pub fn on_desktop(
                 edited(mut s)
             }
         }
-        .UpdateHeaderKey { text } => s.new_hdr_key = text
-        .UpdateHeaderVal { text } => s.new_hdr_val = text
+        .UpdateHeaderKey { text } => s.slots[sel].new_hdr_key = text
+        .UpdateHeaderVal { text } => s.slots[sel].new_hdr_val = text
         .AddHeader => {
-            let k = s.new_hdr_key.trim()
+            let k = s.slots[sel].new_hdr_key.trim()
             if k.len() > 0u64 {
-                s.collection.requests[sel].add_header(k, s.new_hdr_val.trim())
-                s.new_hdr_key = ""
-                s.new_hdr_val = ""
+                s.collection.requests[sel].add_header(k, s.slots[sel].new_hdr_val.trim())
+                s.slots[sel].new_hdr_key = ""
+                s.slots[sel].new_hdr_val = ""
                 edited(mut s)
                 cmds.focus(composer_id().child("add_hdr_row").child("hdr_k"))
             }
@@ -1119,27 +1184,27 @@ pub fn on_desktop(
             }
         }
         .UpdateGqlQuery { text } => {
-            s.gql_query = text
+            s.slots[sel].gql_query = text
             apply_graphql(mut s)
         }
         .UpdateGqlVars { text } => {
-            s.gql_vars = text
+            s.slots[sel].gql_vars = text
             apply_graphql(mut s)
         }
-        .UpdateDiffUrl { text } => s.diff_url = text
-        .UpdateDiffIgnore { text } => s.diff_ignore = text
+        .UpdateDiffUrl { text } => s.slots[sel].diff_url = text
+        .UpdateDiffIgnore { text } => s.slots[sel].diff_ignore = text
         .RunDiff => {
-            if s.diff_url.trim().len() == 0u64 {
+            if s.slots[sel].diff_url.trim().len() == 0u64 {
                 s.slots[sel].snap.error = "Enter a URL to compare with"
                 return
             }
             let ignores: Vec<str> = []
-            for p in s.diff_ignore.split(",") {
+            for p in s.slots[sel].diff_ignore.split(",") {
                 if p.trim().len() > 0u64 {
                     ignores.push(p.trim())
                 }
             }
-            let other = coagula.core.join_base_url(s.collection.base_url, s.diff_url.trim())
+            let other = coagula.core.join_base_url(s.collection.base_url, s.slots[sel].diff_url.trim())
             start_job(mut s, "Comparing", .Diff { url: other, ignores }, mut cmds)
         }
         .UpdateBenchN { text } => s.bench_n_text = text
@@ -1171,8 +1236,14 @@ pub fn on_desktop(
             }
         }
         .SetReqTab { tab } => s.req_tab = if s.req_tab == tab { .None } else { tab }
-        .SetTab { tab } => s.active_tab = tab
-        .UpdateExtractQuery { text } => s.extract_query = text
+        .SetTab { tab } => {
+            s.active_tab = tab
+            refresh_curl(mut s)
+        }
+        .UpdateExtractQuery { text } => {
+            s.extract_query = text
+            s.extract_result = ""
+        }
         .RunExtract => {
             let path = s.extract_query.trim()
             if path.len() == 0u64 {
@@ -1218,6 +1289,10 @@ pub fn on_desktop(
             }
         }
         .CloseOverlays => {
+            if !s.palette_open && !s.method_picker_open && !s.confirm_quit && s.busy.is_some() {
+                on_desktop(mut s, .CancelJob, mut cmds)
+                return
+            }
             s.palette_open = false
             s.method_picker_open = false
             s.confirm_quit = false
@@ -1226,10 +1301,6 @@ pub fn on_desktop(
         .Send => {
             s.palette_open = false
             s.method_picker_open = false
-            if s.req_tab == .GraphQl && s.gql_error.len() > 0u64 {
-                s.slots[sel].snap.error = s.gql_error.clone()
-                return
-            }
             start_job(mut s, "Sending", .Send, mut cmds)
         }
         .CancelJob => {

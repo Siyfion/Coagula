@@ -1,184 +1,192 @@
 # COAGULA
 
-**Native Blood API Workbench, Sharded Concurrent Load/Race/Diff Engine, `curl`-Ergonomic CLI & 13-Tool MCP Server.**
+**Coagula 0.2.0** is a native API workbench for people and coding agents. Use the same Git-friendly `.coag.toml` collections from a GPU desktop, terminal, CLI or 13-tool MCP server. One executable includes HTTP, GraphQL, load tests, concurrent races, structural diffs, workflows and SQLite history. The application is written entirely in [Blood](https://blood-lang.org/).
 
-**Website:** https://coagula.dev · **Launch Film:** https://coagula.dev/#film ([Bloodshot source](video/coagula_launch.blood)) · **Agent Docs:** https://coagula.dev/llms.txt
+[Website](https://coagula.dev/) · [Launch Film](https://coagula.dev/#film) ([Bloodshot source](video/coagula_launch.blood)) · [Agent guide](https://coagula.dev/llms.txt) · [Benchmarks](#benchmarks)
 
-Obsidian black & arterial crimson. Zero Electron. Zero GC pauses. Zero third-party dependency sprawl. Built 100% in **Blood (`v0.0.23`)** using Blood's first-party ecosystem (`http`, `http.tls`, `mcp`, `mcp.stdio`, `ui`, `ui.app`, `tui`, `terminal`, `sql`, `sql.sqlite`/`bsqlite`, `toml`, `diff`, `syntax`, `fuzzy`).
+![Coagula desktop with an obsidian background, crimson controls and a GitHub request on macOS](docs/workbench-macos.png)
 
-![Coagula GPU Desktop Workbench on macOS](docs/workbench-macos.png)
+## Build and run
 
-**Platforms:** macOS (Metal) first, then Windows (Direct3D 12), then Linux (Vulkan, not yet tested).
-
-> **Note:** Blood's `pkg/tls` / `std.crypto` are early pre-alpha and unaudited. Treat Coagula as a developer & local/staging API workbench rather than an audited production security boundary.
-
----
-
-## Measured Benchmarks
-
-### macOS arm64 (Apple M4 Max, macOS 26.7, Release `-O3`)
-
-Medians from [`bench/compare_rivals.py`](bench/compare_rivals.py) using [`bench/local_server.c`](bench/local_server.c). Not directly comparable across machines (Apple M4 Max vs Intel Core i9-14900K), though both tables now run the exact same workloads, round counts, rival versions, and C keep-alive fixture server.
-
-The sustained-load lead is for plain HTTP/1.1 with small responses. HTTPS uses a different engine that was not measured here, and with responses of 200 KB and up the two tools are about level.
-
-| Workload | Coagula | Rivals (Same Machine) | Result |
-|---|---:|---:|---|
-| **Single all-in-one binary** | **10.53 MiB** | `xh` 8.59 + `oha` 9.10 + `jq` 0.80 = **18.49 MiB** | **43% smaller** than all three combined |
-| **20 MiB JSON schema** (150k records) | **9.86 ms** (29.9 MiB RSS) | `jq 1.8.2`: `189.70 ms` (200.0 MiB RSS) | **19.2× faster than `jq`** |
-| **Single local HTTP GET** | **4.60 ms** | `xh 0.26.3`: `6.47 ms` · system `curl 8.7.1`: `6.77 ms` | **1.41× faster than `xh`** |
-| **CLI startup (`--version`)** | 4.11 ms | `xh`: **`3.58 ms`** · `curl`: `6.72 ms` | `xh` is 1.15× faster |
-| **Short load burst** (`-n 2000 -c 32`) | 182,591 req/s · p50 0.162 ms | `oha 1.17`: 60,138 req/s · p50 0.531 ms | Too short to rank: runs ranged 62k–184k and 53k–91k |
-| **Sustained load** (`-n 100000 -c 32`) | **205,315 req/s** · p50 0.153 ms | `oha 1.17`: 149,210 req/s · p50 0.212 ms | **1.38× faster than `oha`** |
-
-`blood bench --samples 15`: `--shape` 26.73 µs/iter, path extraction 27.75 µs/iter, template + redaction 429.3 ns/iter.
-
-```sh
-blood build coagula.main -o target/coagula
-# put the xh, oha and jq macOS binaries in bench/rivals/
-python3 bench/compare_rivals.py
-```
-
-### Windows x86-64 (Intel Core i9-14900K, Windows 11 Pro 10.0.26300, Release `-O3`)
-
-Head-to-head medians from [`bench/compare_rivals.ps1`](bench/compare_rivals.ps1) using the exact same [`bench/local_server.c`](bench/local_server.c) HTTP/1.1 keep-alive fixture and rival versions as macOS above:
-
-The sustained-load lead is for plain HTTP/1.1 with small responses.
-
-| Workload | Coagula (`coagula.exe`) | Rivals (Same Machine) | Result |
-|---|---:|---:|---|
-| **Single all-in-one binary** | **11.13 MiB** (CLI + Direct3D 12 GUI + TUI + 13-tool MCP + Bench + Race + Workflow + SQLite) | `xh` 10.16 MiB + `oha` 7.55 MiB + `jq` 0.99 MiB = **18.70 MiB** (CLI only) | **40% smaller** than `xh + oha + jq` combined |
-| **20 MiB JSON schema (`--shape`, 150k records)** | **15.39 ms** (**1,264.3 MiB/s**) | C `jq 1.8.2`: `369.24 ms` · PowerShell: `2,507.99 ms` | **24.0× faster than C `jq`** (**163.0× faster than PowerShell**) |
-| **Single local HTTP GET** (31 interleaved rounds) | **8.70 ms** median (`8.29 ms` min) | Rust `xh 0.26.3`: `11.44 ms` · C `curl`: `6.91 ms` | **1.31× faster than Rust `xh`** |
-| **CLI startup (`--version`, 31 interleaved rounds)** | **7.03 ms** median (`6.59 ms` min) | Rust `xh 0.26.3`: `8.50 ms` · `oha`: `6.30 ms` · C `curl`: `5.75 ms` | **1.21× faster than Rust `xh`** |
-| **Short load burst** (`-n 2000 -c 32`, 11 interleaved rounds) | **367,721 req/s** · p50 **0.030 ms** · p99 **1.081 ms** (2,000/2,000 OK) | Rust `oha 1.17`: `267,455 req/s` · p50 `0.058 ms` · p99 `1.491 ms` | **1.37× faster than Rust `oha`** |
-| **Sustained load** (`-n 100000 -c 32`, 5 interleaved rounds) | **689,807 req/s** · p50 **0.031 ms** · p99 **0.091 ms** (100,000/100,000 OK) | Rust `oha 1.17`: `433,936 req/s` · p50 `0.063 ms` · p99 `0.217 ms` | **1.59× faster than Rust `oha`** (**2.0× lower p50**, **2.4× lower p99**) |
-
-`blood bench --samples 15`: `--shape` **17.40 µs/iter** (p95 `17.76 µs`), path extraction **16.63 µs/iter** (p95 `17.35 µs`), template + redaction **442.7 ns/iter** (p95 `595.8 ns`), peak RSS `3.8–3.9 MiB`. Live Direct3D 12 GPU Desktop UI: **106.23 MiB** WorkingSet.
-
-Reproduce locally:
-
-```powershell
-blood bench --samples 15
-powershell -ExecutionPolicy Bypass -File bench\compare_rivals.ps1 -CoagulaExe .\coagula.exe
-```
-
----
-
-## Quick Start
-
-### Build & Verify
+Use Blood **v0.0.23** from the repository root. The test suite includes local HTTP fixtures and needs loopback access.
 
 ```sh
 blood check
 blood lint
 blood test
 blood build coagula.main -o coagula
-```
-
-On Windows, build with `-o coagula.exe` and run `.\coagula.exe` in place of `./coagula`.
-
-### `curl`-Ergonomic CLI & Agent-Native Modes
-
-```sh
-# Ad-hoc HTTP/HTTPS request with pretty JSON output
-./coagula GET https://api.github.com/repos/anomalyco/blood
-
-# Ultra-token-efficient single-pass zero-DOM JSON schema (--shape)
-./coagula GET https://api.github.com/repos/anomalyco/blood --shape
-
-# Fast path extraction without jq (supports [-1], [*], [a:b], sibling key hints on miss)
-./coagula GET https://api.github.com/repos/anomalyco/blood --extract "full_name"
-
-# GraphQL query/mutation (GitLab, GitHub, Linear, etc.)
-./coagula graphql https://gitlab.com/api/graphql @query.graphql --shape
-
-# Execute a named request from a Git-friendly .coag.toml collection (auto-redacts secrets)
-./coagula run collections/public_apis.coag.toml github_blood_repo --env public --shape --save-history
-
-# Sharded lock-free concurrent load test with p99-capped latency histogram
-./coagula bench http://127.0.0.1:8787/v1/status -n 100000 -c 32
-
-# Barrier-synchronized race condition / idempotency hunter (std.sync.Barrier)
-./coagula race http://127.0.0.1:8787/v1/coupons/redeem -n 16 -X POST
-
-# Parallel staging-vs-prod structural JSON diff (supports -H headers & --ignore volatile keys)
-./coagula diff http://127.0.0.1:8787/v1/status http://127.0.0.1:8787/v2/status --left-label v1 --right-label v2 --ignore timestamp
-
-# Run multi-step declarative workflows (extract & chain secret tokens in-engine)
-./coagula workflow collections/demo.coag.toml smoke_flow
-
-# Scan any massive local JSON file at ~1.9 GiB/s (zero DOM allocation, all cores on long arrays)
-./coagula shape ./huge-payload.json
-
-# Convert a curl command to .coag.toml
-./coagula import curl 'curl -X POST https://api.example.com/v1/events -H "Authorization: Bearer tok" --json "{\"ok\":true}"' --toml
-
-# Search shared WAL SQLite history across CLI, MCP, and Desktop UI
-./coagula history --search github --limit 20
-```
-
-### Native GPU Desktop & Terminal Workbenches (`pkg/ui` & `pkg/tui`)
-
-```sh
-# Native GPU Desktop Workbench (Metal / Direct3D 12 / Vulkan)
 ./coagula ui collections/public_apis.coag.toml
-
-# Interactive Terminal Workbench (Truecolor TUI)
-./coagula tui collections/public_apis.coag.toml
 ```
 
-Desktop highlights (`⌘` is `Ctrl` on Windows/Linux):
+The macOS build uses Metal. On Windows, build with `-o coagula.exe` and use `.\coagula.exe` for Direct3D 12. Linux targets Vulkan and remains untested. The latest validation was on macOS.
 
-- **Never blocks:** requests, diffs and load tests run in the background and can be cancelled.
-- **Keeps your edits safe:** undo for deletes, a prompt before closing with unsaved changes, and saves that never overwrite another file.
-- **Keyboard first:** `⌘Enter` send, `⌘S` save, `⌘N` new request, `⌘K` fuzzy palette, `⌘1..6` tabs, `Esc` to close or cancel.
-- **Paste a `curl` command** into the URL bar to import it as a new request.
-- Per-request responses, resolved `{{VAR}}` preview, `Params` and `Headers` editors, `GraphQL` composer, `Extract` and `Find`, and the shared SQLite `History`.
+> Blood's TLS and cryptography libraries are pre-alpha and unaudited. Use Coagula for development and staging. Review what you share with a model, including response data, headers and local history.
 
-`"env:VAR"` references are saved as references. Values written as `"secret:..."` are redacted in output but stored as plain text in the `.coag.toml` file, so prefer `env:` for real credentials.
+## Desktop and terminal
 
-### Native Policy-Enforced MCP Server (`coagula mcp`)
+Paste a `curl` command into the desktop URL bar to create a request, or open **Commands** to find a request or action. Drafts, comparison settings and results stay with each request. Long parameter and header lists scroll inside the editor so the response stays visible. Use **Find** for text and **Extract** for JSON paths.
 
-Add Coagula to any MCP-compatible coding agent (see [`mcp.example.json`](mcp.example.json) and [`coagula-policy.example.toml`](coagula-policy.example.toml)):
+| Desktop action | macOS | Windows and Linux |
+|---|---|---|
+| Focus URL / send | `⌘L` / `⌘Enter` | `Ctrl+L` / `Ctrl+Enter` |
+| Commands / new request / save | `⌘K` / `⌘N` / `⌘S` | `Ctrl+K` / `Ctrl+N` / `Ctrl+S` |
+| Body, Shape, Headers, Diff, Bench, cURL | `⌘1` to `⌘6` | `Ctrl+1` to `Ctrl+6` |
+| Dismiss an overlay, then cancel a running job | `Esc` | `Esc` |
+
+Requests, diffs and load tests run in the background. Invalid GraphQL variables block execution of that draft and prevent a stale body from being saved. Saving checks for duplicate names and updates workflow references after renames. The editor supports undoing a deletion and prompts on close if there are unsaved changes.
+
+Use `./coagula tui collections/public_apis.coag.toml` over SSH or in a terminal. Press `j` / `k` to select a request, `e` to change environments, `Enter` or `r` to send, `b` to benchmark, `1`–`5` to change tabs and `q` or `Esc` to quit. Changing the request, method or environment clears the previous terminal result.
+
+## CLI
+
+```sh
+./coagula GET https://api.github.com/repos/anomalyco/blood
+./coagula GET https://api.github.com/repos/anomalyco/blood --json --extract full_name --fail
+./coagula graphql https://gitlab.com/api/graphql '{ project(fullPath: "gitlab-org/gitlab") { name } }' --shape
+./coagula run collections/public_apis.coag.toml github_blood_repo --env public --no-samples --save-history
+./coagula history --search github --limit 20
+./coagula workflow collections/demo.coag.toml smoke_flow --env httpbin
+./coagula import curl 'curl https://api.example.com/v1/events --json "{\"ok\":true}"' --toml
+printf '%s\n' '{"items":[{"id":1},{"id":2}]}' | ./coagula shape - --no-samples
+```
+
+- `--shape` samples up to eight array elements to infer keys and types. `?` marks optional fields and `| null` marks nullable ones. `--no-samples` requests the outline without example values. Use `shape FILE` or `shape -` for local JSON.
+- `--extract PATH` selects a JSON fragment. Paths support `a.b`, `[0]`, `[-1]`, `[*]`, `[1:3]` and `["odd.key"]`. Choose either shape or extraction.
+- For HTTP, `graphql` and `run`, add `--json` to keep status, timing, headers and the selected output in one JSON object. Its `body` field is a string. `--max-bytes N` limits the payload on a UTF-8 boundary and sets `truncated: true` when clipped. CLI `0` means unlimited. `--fail` returns exit code `22` for HTTP status 400 or higher. Invalid arguments return `2`.
+- Use `-H 'Name: value'` for each header and `-d @file` for a body. `run` accepts repeatable `--var NAME=value`. The CLI records individual requests only with `--save-history`. Use the same working directory or `--db PATH` to share `coagula-history.db` with the desktop and MCP server.
+
+### Load, race and compare
+
+The following examples assume a test API you control on port 8787. The race example sends **16 POST requests**. The demo workflow above sends a GET and a POST to httpbin.
+
+```sh
+./coagula bench http://127.0.0.1:8787/v1/status -n 100000 -c 32
+./coagula race http://127.0.0.1:8787/v1/coupons/redeem -n 16 -X POST
+./coagula diff http://127.0.0.1:8787/v1/status http://127.0.0.1:8787/v2/status --left-label v1 --right-label v2 --ignore timestamp --ignore request_id
+```
+
+Bench requires positive request and concurrency counts. It reports exact latency percentiles, status counts and a histogram capped at p99 with a separate overflow count. A race requires at least two requests. It releases workers together and groups outcomes by status and body. Compare the groups with the endpoint's expected behavior.
+
+### Collections and credentials
+
+Start with [public APIs](collections/public_apis.coag.toml) or the [workflow demo](collections/demo.coag.toml). A collection can hold named environments, requests and workflows. When a header name repeats, the writer preserves the ordered rows in `[[request.header]]` tables. Other requests keep the compact `[request.headers]` and `[request.disabled_headers]` format.
+
+Use `"env:VAR"` for credentials and `{{VAR}}` for substitution. The editor saves the reference. A `"secret:..."` literal stays in plaintext on disk, and CLI cURL imports retain literal values. Review collections before committing them.
+
+## Coding agents and MCP
+
+Use the [client example](mcp.example.json) with a stdio MCP client. Replace both absolute paths and start the server in your workspace so relative collection paths resolve there. The [example policy](coagula-policy.example.toml) allows selected hosts. For custom rules, copy it to `coagula-policy.toml` and change the argument to that path.
 
 ```json
 {
   "mcpServers": {
     "coagula": {
-      "command": "<PATH_TO_COAGULA>/coagula",
-      "args": ["mcp", "--policy", "<PATH_TO_COAGULA>/coagula-policy.toml"]
+      "command": "/absolute/path/to/coagula/coagula",
+      "args": ["mcp", "--policy", "/absolute/path/to/coagula/coagula-policy.example.toml"]
     }
   }
 }
 ```
 
-By default, `coagula mcp` enforces SSRF & cloud IMDS protection (`169.254.169.254`, localhost, RFC1918, and obfuscated numeric IPs are blocked unless `--allow-private-ips` or a policy file permits them), enforces workspace path containment and domain-bound secret rules, redacts secrets before truncation, and caps load tests at `1,000` requests / `32` concurrency. The policy also applies to every redirect, and credentials are dropped when a redirect leaves the original server.
+### Send once, inspect offline
 
-**13 Native MCP Tools (with MCP `Tool.Annotations`):**
-- `coagula_request` — policy-enforced HTTP/HTTPS request returning `response_id` + compact `shape`/`extract`/`body`
-- `coagula_inspect` — **zero-network offline drill-down** on cached `response_id` (`shape`, batch `extract`, `search`, `slice`, `headers`, `list`)
-- `coagula_run_saved` — execute named `.coag.toml` collection requests with pre-truncation secret redaction
-- `coagula_list_collection` — list saved requests & environment names without exposing secrets
-- `coagula_diff` — concurrent dual-endpoint structural JSON diff with auth headers & `ignore_fields`
-- `coagula_bench` — policy-bounded concurrent load test with exact percentiles & p99-capped histogram
-- `coagula_race` — barrier-synchronized concurrency burst (`std.sync.Barrier`) clustering structural outcome classes
-- `coagula_workflow_run` — multi-step API workflow engine chaining secret tokens in-engine without LLM transcript leakage
-- `coagula_graphql` — GraphQL queries/mutations with variables validation & error surfacing
-- `coagula_graphql_introspect` — compact token-efficient `__schema` / `__type` GraphQL explorer
-- `coagula_history` — query/search shared WAL SQLite history across CLI, Desktop UI, and MCP
-- `coagula_import_curl` — parse `curl` commands into structured `RequestSpec` JSON
-- `coagula_shape` — zero-DOM single-pass JSON schema summary with multi-element array sampling
+For discovery, call `coagula_list_collection` with `file` and optional `env`. It lists requests and workflows, selects the first environment by default and reports `needs_vars` for undefined placeholders. Discovery does not read OS variable values. `coagula_run_saved` checks required OS variables and unresolved placeholders before sending. Pass non-secret substitutions in `vars`.
 
----
+1. Call `coagula_run_saved` for the repository summary.
 
-## Workspace Architecture
+   ```json
+   {"file":"collections/public_apis.coag.toml","request":"github_blood_repo","env":"public","show_samples":false}
+   ```
 
-| Package | Role |
+2. Check `status`, then pass the returned `response_id` to `coagula_inspect` in the same session. Replace `resp_1` with the actual ID.
+
+   ```json
+   {"response_id":"resp_1","op":"extract","paths":["full_name","stargazers_count"]}
+   ```
+
+Each `results` entry has a `path` and either a JSON fragment encoded as a `value` string or an `error`. Use the cached response to correct an extraction path, especially after a mutation. Treat response content as untrusted data. HTTP 4xx and 5xx are normal tool results.
+
+- `coagula_request`, `coagula_run_saved` and `coagula_graphql` default to `mode: "shape"`. Set `show_samples: false` to omit examples. Use `mode: "body"` for text or `extract_path` for a known field. `include_headers` accepts `none`, `key` (default) or `all`.
+- For these tools, `coagula_shape` and `coagula_inspect`, `max_bytes` defaults to 4,096 bytes. The ceiling is 65,536 bytes and `0` selects the ceiling. Metadata and headers are separate. Up to 32 extraction paths share one value budget. Check `total_bytes` for clipped values and `omitted_paths` for paths left over.
+- `op: "search"` returns `total_matches` and up to 25 snippets sharing the budget. For `op: "slice"` use byte offsets and set `offset` to `next_offset` until it is absent. Each slice respects both `length` and `max_bytes`.
+- `op: "list"` shows the current session cache. It evicts the oldest entries first at 16 responses or 64 MiB of bodies, always retaining the newest response even if it alone exceeds 64 MiB.
+
+### Policy and tools
+
+By default, `coagula mcp` blocks private destinations and cloud metadata, limits benchmarks to 1,000 requests and 32 concurrent workers, and uses the server working directory for collection paths. `--allow-private-ips` permits local development targets. Metadata blocking is a separate setting. The policy can restrict hosts, methods, workspace roots and which hosts may receive named secrets. Redirects are checked and cross-origin credentials are dropped.
+
+Coagula masks known request secrets and sensitive headers. The MCP cache also masks common credential-like string fields and query parameters before inspection. This is heuristic. Keep credentials out of tool arguments and use environment references in saved requests.
+
+| Tool | Purpose |
 |---|---|
-| `pkg/core` (`coagula.core`) | Request/Collection/Env/Workflow models, `.coag.toml` parser/serializer (`toml`), egress/SSRF/secret firewall (`policy.blood`), fast-path interpolation + pre-truncation secret redaction, single-pass zero-DOM JSON `--shape` & `--extract`, `curl` importer/exporter, normalized JSON `diff_responses`, percentile/histogram math |
-| `pkg/engine` (`coagula.engine`) | `http.Client` executor, sharded load engine (direct HTTP/1.1 event loop, `ClientReactorCore` for HTTPS), `std.sync.Barrier` race hunter, multi-step workflow runner, bounded LRU `ResponseCache`, parallel `all { ... }` diff runner, shared WAL SQLite history (`sql` + `bsqlite`) |
-| `pkg/mcp` (`coagula.mcp`) | 13-tool policy-governed native stdio MCP server (`mcp` + `mcp.stdio`) |
-| `pkg/tui` (`coagula.tui`) | Obsidian & Arterial Crimson interactive terminal workbench (`tui` + `terminal`) |
-| `pkg/ui` (`coagula.ui`) | Obsidian & Arterial Crimson native GPU desktop workbench (`ui` + `ui.app` + `fuzzy`) |
-| `pkg/cli` (`coagula`) | Unified `coagula` binary with subcommand-isolated service layers |
+| `coagula_request` | Send an HTTP request and cache the response. |
+| `coagula_inspect` | Read a cached shape, extract paths, search, slice, read headers or list entries. |
+| `coagula_list_collection` | Discover requests, environments, missing placeholders and workflows. |
+| `coagula_run_saved` | Run a saved request with environment and variable checks. |
+| `coagula_graphql` | Send a query or mutation with `variables_json` and surface GraphQL errors. |
+| `coagula_graphql_introspect` | Explore `__schema` or `__type` with optional search. |
+| `coagula_diff` | Compare two URLs in parallel and optionally exclude `ignore_fields`. |
+| `coagula_bench` | Return throughput, status counts and `latency_us` percentiles within policy limits. |
+| `coagula_race` | Synchronize a burst and group response outcomes. |
+| `coagula_workflow_run` | Chain requests, extracted values, assertions and retries inside the engine. |
+| `coagula_history` | Search local SQLite history. |
+| `coagula_import_curl` | Parse cURL into a request and mask common credentials. |
+| `coagula_shape` | Summarize supplied JSON text, optionally without samples. |
+
+## Benchmarks
+
+### macOS arm64 · Coagula 0.2.0
+
+Apple M4 Max, macOS 26.7.4, Blood v0.0.23, release `-O3`. The [comparison harness](bench/compare_rivals.py) interleaves runs on the same machine. CLI times include process startup. The JSON test compares `coagula shape` with a `jq` query for types, record count and a sample row. Their output formats differ.
+
+| Workload | Coagula | Same-machine comparison |
+|---|---:|---|
+| Executable on disk | 10.53 MiB | `xh` + `oha` + `jq` total 18.49 MiB |
+| JSON outline, 19.46 MiB with 150,000 records, 11 rounds | 10.20 ms · 29.9 MiB peak RSS | `jq 1.8.2` 188.21 ms · 200.0 MiB peak RSS |
+| Local HTTP GET, 31 rounds | 4.83 ms | `xh 0.26.3` 6.80 ms · `curl 8.7.1` 6.85 ms |
+| `--version`, 31 rounds | 4.52 ms | `xh` 3.86 ms · `curl` 6.77 ms |
+| `-n 2000 -c 32`, 11 rounds | 178,115 req/s · p50 0.169 ms | `oha 1.17.0` 82,133 req/s · p50 0.263 ms |
+| `-n 100000 -c 32`, 5 rounds | 203,170 req/s · p50 0.155 ms · p99 0.190 ms | `oha` 150,199 req/s · p50 0.211 ms · p99 0.252 ms |
+
+The table shows medians. The short burst varied from 58k to 188k req/s for Coagula and 59k to 135k for `oha`. The sustained runs used plain HTTP/1.1, an 80-byte response and a local C fixture. HTTPS and large responses use different workloads. `blood bench --samples 15` measured 24.49 µs per shape, 30.88 µs per path extraction and 415.5 ns per interpolation and redaction.
+
+```sh
+# Put xh, oha and jq in bench/rivals/ and have a C compiler available.
+mkdir -p target
+blood build coagula.main -o target/coagula
+python3 bench/compare_rivals.py
+blood bench --samples 15
+```
+
+### Windows x86-64 · historical results
+
+These are the [measurements recorded on main](https://github.com/Siyfion/coagula/commit/7ab8f3d9617bfd742a81d5610aff7e89edcd1af9) before 0.2.0 on an Intel Core i9-14900K running Windows 11 Pro 10.0.26300, release `-O3`. Both [Windows](bench/compare_rivals.ps1) and macOS now use the same [C keep-alive fixture](bench/local_server.c) and round counts. Compare tools within each machine.
+
+| Workload | Coagula | Same-machine comparison |
+|---|---:|---|
+| Executable on disk | 11.13 MiB | `xh` + `oha` + `jq` total 18.70 MiB |
+| JSON outline, 150,000 records | 15.39 ms | `jq` 369.24 ms · PowerShell 2,507.99 ms |
+| Local HTTP GET | 8.70 ms | `xh` 11.44 ms · `curl` 6.91 ms |
+| `--version` | 7.03 ms | `xh` 8.50 ms · `oha` 6.30 ms · `curl` 5.75 ms |
+| `-n 2000 -c 32`, 11 rounds | 367,721 req/s · p50 0.030 ms · p99 1.081 ms | `oha` 267,455 req/s · p50 0.058 ms · p99 1.491 ms |
+| `-n 100000 -c 32`, 5 rounds | 689,807 req/s · p50 0.031 ms · p99 0.091 ms | `oha` 433,936 req/s · p50 0.063 ms · p99 0.217 ms |
+
+The earlier Windows microbenchmarks measured 17.40 µs per shape, 16.63 µs per path extraction and 442.7 ns per interpolation and redaction. The Direct3D 12 desktop working set was 106.23 MiB. To reproduce, put the Windows rivals in `bench/rivals/` and make `clang` available.
+
+```powershell
+blood build coagula.main -o coagula.exe
+powershell -File bench\compare_rivals.ps1 -CoagulaExe .\coagula.exe
+```
+
+## Workspace architecture
+
+| Package | Responsibility |
+|---|---|
+| [core](pkg/core) | Request and collection models, TOML, interpolation, policy, redaction, JSON scanning, cURL, diffs and latency statistics |
+| [engine](pkg/engine) | HTTP execution, sharded CLI load tests, races, workflows, parallel diffs, response cache and SQLite history |
+| [mcp](pkg/mcp) | Policy-aware stdio server, 13 tool schemas and cached inspection |
+| [ui](pkg/ui) | Native GPU workbench, background jobs and indexed response lines |
+| [tui](pkg/tui) | Truecolor terminal workbench |
+| [cli](pkg/cli) | One entry point for the CLI, both interfaces and MCP |
+
+The CLI load tester uses a direct HTTP/1.1 path where supported, with a reactor fallback. HTTPS uses `http.Client.Reactor`. Workers share request preparation and combine per-worker byte and status totals with the measured latencies for exact percentiles.

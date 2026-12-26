@@ -117,3 +117,57 @@ test "curl import handles attached and combined flags and refuses what it cannot
     assert curl_error("curl --proxy p https://x.dev").contains("--proxy")
     assert curl_error("curl -d @body.json https://x.dev").contains("@body.json")
 }
+
+test "identical bodies skip diff work but keep response metadata" {
+    let left = ResponseData { status: 200u16, body: std.bytes.of_str("[1,2]") }
+    let right = left.clone()
+    right.status = 404u16
+    right.timing.total_ns = 500u64
+    let d = diff_responses("a", left, "b", right)
+    assert d.status_changed && !d.body_changed
+    assert d.right_total_ns == 500u64 && d.unified_diff == ""
+}
+
+test "whole element paths retain nested values and reject broken elements" {
+    let data: [u8] = r#"[ 1, {"x": [2]}, "é", null ]"#
+    assert extract_json_path(data, "[*]")? == r#"[1,{"x": [2]},"é",null]"#
+    assert extract_json_path(data, "[1:3]")? == r#"[{"x": [2]},"é"]"#
+    let bad: [u8] = "[1,{]"
+    assert (try extract_json_path(bad, "[*]")).is_err()
+    assert (try extract_json_path(bad, "[1:2]")).is_err()
+}
+
+test "repeated headers survive TOML save in original order" {
+    let req = RequestSpec.new(.Get, "http://local/")
+    req.add_header("X-Item", "one")
+    req.add_header("X-Item", "two")
+    req.add_header("X-Item", "")
+    req.headers[1].enabled = false
+    let col = Collection { name: "demo", requests: [req] }
+    let back = parse_collection_toml(serialize_collection_toml(col))?
+    assert back.requests[0].headers == col.requests[0].headers
+}
+
+test "credential masking preserves pagination and ordinary strings with escaped quotes" {
+    let input = r#"{"email":"x@y","url":"https://x/","access\u005ftoken" : "hidden","note":"\"password\":\"example\"","a":{"client-SECRET":"x\"y","pass_word":"pw"},"nextPageToken":"keep","continuation_token":"keep too"}"#
+    let expected = r#"{"email":"x@y","url":"https://x/","access\u005ftoken" : "[REDACTED]","note":"\"password\":\"example\"","a":{"client-SECRET":"[REDACTED]","pass_word":"[REDACTED]"},"nextPageToken":"keep","continuation_token":"keep too"}"#
+    assert redact_credential_fields(input) == expected
+    assert redact_credential_bytes(r#"[{"name":"user","n":1,"value":"x:y"}]"#).is_none()
+    for key in ["token", "secret", "password", "passwd", "passphrase", "apiKey", "access_key", "private-key", "Authorization", "credential", "credentials", "signature"] {
+        assert redact_credential_fields("{\"$key\":\"secret-value\"}").contains("[REDACTED]")
+    }
+}
+
+test "a shape respects even small byte budgets and validates the whole document" {
+    let data = r#"{"é":"hello","active":true}"#
+    let full = extract_json_shape(data)?
+    for cap in 1..full.len() {
+        let options = ShapeOptions { max_output_bytes: cap }
+        let preview = shape_preview(data, options)?
+        assert preview.truncated && preview.text.len() <= cap && full.starts_with(preview.text)
+        assert extract_json_shape(data, options)?.len() <= cap
+    }
+    assert !shape_preview(data, ShapeOptions { max_output_bytes: full.len() })?.truncated
+    let bad = try { let _ = extract_json_shape("{} {}")?; false } catch { std.json.Bad { .. } => true }
+    assert bad
+}
