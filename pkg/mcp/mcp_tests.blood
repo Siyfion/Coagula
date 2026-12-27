@@ -334,3 +334,123 @@ test "agent preflight uses the selected environment before sending any request" 
         assert race.0 && bench.0 && http.ClientStubCtrl.request_count() == 0u64
     }
 }
+
+priv fn bench_test_stub() -> http.ClientStubConfig fails { http.InvalidHeader } {
+    let gql_hdrs = http.ClientHeaders.new()
+    gql_hdrs.append("Content-Type", "application/json")?
+    gql_hdrs.append("RateLimit-Limit", "240")?
+    gql_hdrs.append("RateLimit-Remaining", "210")?
+    gql_hdrs.append("Retry-After", "60")?
+    gql_hdrs.append("CF-Ray", "abc123")?
+    gql_hdrs.append("Set-Cookie", "sid=secret_cookie")?
+    gql_hdrs.append("X-Internal", "dropme")?
+    let r_gql = http.StubRoute.ok(
+        .Post,
+        .Exact { path: "/graphql" },
+        200u16,
+        move gql_hdrs,
+        std.bytes.of_str("{\"data\":null,\"errors\":[{\"message\":\"Query complexity exceeded\"}]}"),
+    )
+    let r_gql_ok = http.StubRoute.text(.Post, .Exact { path: "/graphql-ok" }, 200u16, "{\"data\":{\"ok\":true}}")
+    let r_rest = http.StubRoute.text(.Get, .Exact { path: "/api/items" }, 200u16, "{\"ok\":true}")
+    let cfg = http.ClientStubConfig.empty()
+    let cfg = cfg.with_route(move r_gql)
+    let cfg = cfg.with_route(move r_gql_ok)
+    cfg.with_route(move r_rest)
+}
+
+test "coagula_bench supports GraphQL mode, error detection, float req_per_sec, and key last_headers" {
+    let stub = bench_test_stub()?
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stub), sql.sqlite.Memory } {
+        let session = init_test_session()?
+        let rt = Runtime.new(coagula.core.EgressPolicy.mcp_default(), "")
+
+        // 1. GraphQL mode with errors + key header surfacing + float req_per_sec
+        let gql_err = agent_call(
+            mut session,
+            mut rt,
+            40u64,
+            "bench",
+            r#"{"url":"https://api.example.com/graphql","query":"query Ping($id: ID!) { node(id: $id) { id } }","variables_json":"{\"id\":\"1\"}","operation_name":"Ping","requests":8,"concurrency":2}"#,
+        )
+        assert !gql_err.0
+        assert gql_err.1.contains("\"succeeded\":8")
+        assert gql_err.1.contains("\"graphql_errors\":8")
+        assert gql_err.1.contains("\"first_graphql_error\":\"Query complexity exceeded\"")
+        assert gql_err.1.contains("\"ratelimit-limit\":\"240\"")
+        assert gql_err.1.contains("\"ratelimit-remaining\":\"210\"")
+        assert gql_err.1.contains("\"retry-after\":\"60\"")
+        assert gql_err.1.contains("\"cf-ray\":\"abc123\"")
+        assert !gql_err.1.contains("set-cookie")
+        assert !gql_err.1.contains("secret_cookie")
+        assert !gql_err.1.contains("x-internal")
+        assert !gql_err.1.contains("dropme")
+        let cur = std.json.Cursor.new(gql_err.1)
+        let rps_cur = cur.field("req_per_sec")?
+        assert rps_cur.as_f64()? >= 0.0
+
+        // 2. GraphQL mode with clean 200 emits graphql_errors:0 and omits first_graphql_error
+        let gql_ok = agent_call(
+            mut session,
+            mut rt,
+            41u64,
+            "bench",
+            r#"{"url":"https://api.example.com/graphql-ok","query":"{ ok }","requests":4,"concurrency":2}"#,
+        )
+        assert !gql_ok.0
+        assert gql_ok.1.contains("\"graphql_errors\":0")
+        assert !gql_ok.1.contains("first_graphql_error")
+
+        // 3. Raw POST + check_graphql_errors:true tallies graphql_errors
+        let raw_gql = agent_call(
+            mut session,
+            mut rt,
+            42u64,
+            "bench",
+            r#"{"url":"https://api.example.com/graphql","method":"POST","body":"{\"query\":\"{ heavy }\"}","check_graphql_errors":true,"requests":4,"concurrency":2}"#,
+        )
+        assert !raw_gql.0
+        assert raw_gql.1.contains("\"graphql_errors\":4")
+
+        // 4. Normal REST bench omits graphql_errors
+        let rest = agent_call(
+            mut session,
+            mut rt,
+            43u64,
+            "bench",
+            r#"{"url":"https://api.example.com/api/items","requests":4,"concurrency":2}"#,
+        )
+        assert !rest.0
+        assert !rest.1.contains("graphql_errors")
+    }
+}
+
+test "coagula_bench rejects invalid GraphQL arguments before sending and documents schema" {
+    let stub = bench_test_stub()?
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stub), sql.sqlite.Memory } {
+        let catalog = build_catalog()?
+        assert catalog.tools().len() == 13u64
+        let schema_str = ""
+        for t in catalog.tools() {
+            if t.name == "coagula_bench" {
+                schema_str = "${t.description ?? ""} ${t.input_schema}"
+            }
+        }
+        assert schema_str.contains("verbatim")
+        assert schema_str.contains("Content-Type")
+        assert schema_str.contains("query")
+        assert schema_str.contains("variables_json")
+        assert schema_str.contains("operation_name")
+        assert schema_str.contains("check_graphql_errors")
+
+        let session = init_test_session()?
+        let rt = Runtime.new(coagula.core.EgressPolicy.mcp_default(), "")
+        let both = agent_call(mut session, mut rt, 50u64, "bench", r#"{"url":"https://api.example.com/graphql","query":"{ ok }","body":"{}"}"#)
+        let vars_only = agent_call(mut session, mut rt, 51u64, "bench", r#"{"url":"https://api.example.com/graphql","variables_json":"{\"a\":1}"}"#)
+        let gql_get = agent_call(mut session, mut rt, 52u64, "bench", r#"{"url":"https://api.example.com/graphql","query":"{ ok }","method":"GET"}"#)
+        let bad_vars = agent_call(mut session, mut rt, 53u64, "bench", r#"{"url":"https://api.example.com/graphql","query":"{ ok }","variables_json":"{bad"}"#)
+        let blank_q = agent_call(mut session, mut rt, 54u64, "bench", r#"{"url":"https://api.example.com/graphql","query":"   "}"#)
+        assert both.0 && vars_only.0 && gql_get.0 && bad_vars.0 && blank_q.0
+        assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}

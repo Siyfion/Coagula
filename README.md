@@ -1,6 +1,6 @@
 # COAGULA
 
-**Coagula 0.2.0** is a native API workbench for people and coding agents. Use the same Git-friendly `.coag.toml` collections from a GPU desktop, terminal, CLI or 13-tool MCP server. One executable includes HTTP, GraphQL, load tests, concurrent races, structural diffs, workflows and SQLite history. The application is written entirely in [Blood](https://blood-lang.org/).
+**Coagula 0.2.1** is a native API workbench for people and coding agents. Use the same Git-friendly `.coag.toml` collections from a GPU desktop, terminal, CLI or 13-tool MCP server. One executable includes HTTP, GraphQL, load tests, concurrent races, structural diffs, workflows and SQLite history. The application is written entirely in [Blood](https://blood-lang.org/).
 
 [Website](https://coagula.dev/) · [Launch Film](https://coagula.dev/#film) ([Bloodshot source](video/coagula_launch.blood)) · [Agent guide](https://coagula.dev/llms.txt) · [Benchmarks](#benchmarks)
 
@@ -126,7 +126,7 @@ Coagula masks known request secrets and sensitive headers. The MCP cache also ma
 | `coagula_graphql` | Send a query or mutation with `variables_json` and surface GraphQL errors. |
 | `coagula_graphql_introspect` | Explore `__schema` or `__type` with optional search. |
 | `coagula_diff` | Compare two URLs in parallel and optionally exclude `ignore_fields`. |
-| `coagula_bench` | Return throughput, status counts and `latency_us` percentiles within policy limits. |
+| `coagula_bench` | Load-test HTTP or GraphQL (`query`/`variables_json`); report float `req_per_sec`, `graphql_errors`, status counts, `latency_us` percentiles and key `last_headers` within policy limits. |
 | `coagula_race` | Synchronize a burst and group response outcomes. |
 | `coagula_workflow_run` | Chain requests, extracted values, assertions and retries inside the engine. |
 | `coagula_history` | Search local SQLite history. |

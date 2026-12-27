@@ -8,12 +8,35 @@ priv struct BenchSample {
     pub bytes: u64,
 }
 
+@derive(Copy, Eq, Show)
+pub struct BenchOptions {
+    pub check_graphql_errors: bool = false,
+    pub capture_last_headers: bool = false,
+}
+
 /// What one worker measured, and why its first failed request failed.
 priv struct Batch {
     pub latencies: Vec<u64> = [],
     pub statuses: Vec<coagula.core.StatusCount> = [],
     pub bytes: u64 = 0u64,
     pub why: str = "",
+    pub graphql_errors: u64 = 0u64,
+    pub first_graphql_error: str = "",
+    pub has_last_headers: bool = false,
+    pub last_finished_ns: u64 = 0u64,
+    pub last_headers: Vec<coagula.core.Header> = [],
+}
+
+priv fn truncate_utf8_bytes(raw: str, max_bytes: u64) -> str {
+    if max_bytes == 0u64 || raw.len() <= max_bytes {
+        return raw.clone()
+    }
+    let rb: [u8] = raw
+    let cut = max_bytes
+    while cut > 0u64 && (rb[cut] & 192u8) == 128u8 {
+        cut -= 1u64
+    }
+    std.text.from_utf8_slice(rb[0..cut]) ?? ""
 }
 
 /// The cause alone: the URL is the same for every request and may hold a credential.
@@ -91,11 +114,43 @@ priv fn finalize_bench(
     let statuses: Vec<coagula.core.StatusCount> = []
     let total_bytes = 0u64
     let first_error = ""
+    let total_graphql_errors = 0u64
+    let first_graphql_error = ""
+    let has_last_headers = false
+    let best_finished_ns = 0u64
+    let latest_headers: Vec<coagula.core.Header> = []
     for batch in worker_batches {
         note_failure(mut first_error, batch.why)
+        total_graphql_errors += batch.graphql_errors
+        note_failure(mut first_graphql_error, batch.first_graphql_error)
+        if batch.has_last_headers && (!has_last_headers || batch.last_finished_ns >= best_finished_ns) {
+            has_last_headers = true
+            best_finished_ns = batch.last_finished_ns
+            latest_headers = batch.last_headers.clone()
+        }
         total_bytes += batch.bytes
         for sc in batch.statuses { add_status(mut statuses, sc.status, sc.count) }
         for ns in batch.latencies { latencies.push(ns) }
+    }
+    let secrets = coagula.core.extract_request_secrets(spec)
+    let sv = secrets.view_of()
+    let scrubbed_gql_error = if first_graphql_error.len() > 0u64 {
+        let extracted = coagula.core.extract_first_graphql_error(first_graphql_error)
+        let scrubbed = coagula.core.redact_credential_fields(coagula.core.redact_secrets(extracted, sv))
+        truncate_utf8_bytes(scrubbed, 512u64)
+    } else {
+        ""
+    }
+    let scrubbed_headers: Vec<coagula.core.Header> = Vec.with_capacity<coagula.core.Header>(latest_headers.len())
+    for h in latest_headers {
+        let val = if coagula.core.is_sensitive_header(h.name) {
+            "[REDACTED]"
+        } else if coagula.core.ascii_eq_ignore_case(h.name, "location") {
+            coagula.core.redact_url_credentials(coagula.core.redact_secrets(h.value, sv))
+        } else {
+            coagula.core.redact_secrets(h.value, sv)
+        }
+        scrubbed_headers.push(coagula.core.Header { name: h.name.clone(), value: val, enabled: h.enabled })
     }
     let failed = n - successes
     let report = coagula.core.summarize_bench(
@@ -109,6 +164,9 @@ priv fn finalize_bench(
         move statuses,
     )
     report.first_error = first_error
+    report.graphql_errors = total_graphql_errors
+    report.first_graphql_error = scrubbed_gql_error
+    report.last_headers = scrubbed_headers
     report
 }
 
@@ -121,6 +179,7 @@ pub fn run_bench(
     spec: coagula.core.RequestSpec,
     total_requests: u64,
     concurrency: u64,
+    options: BenchOptions = BenchOptions {},
 ) -> coagula.core.BenchReport needs { http.Client, std.tasks.Tasks } {
     let n = if total_requests == 0u64 { 1u64 } else { total_requests }
     let conc_raw = if concurrency == 0u64 { 1u64 } else { concurrency }
@@ -129,12 +188,15 @@ pub fn run_bench(
     let req = try { to_client_request(spec)? } catch {
         e => return nothing_sent(spec, conc_raw, n, e.describe())
     }
+    let secrets = coagula.core.extract_request_secrets(spec)
     let per_worker_hint = (n / workers) + 4u64
     let t_wall_start = std.perf.now_ns()
 
     let worker_batches = std.tasks.for_n_bounded<Batch>(workers, workers) { _w =>
         let local = Batch { latencies: Vec.with_capacity<u64>(per_worker_hint) }
         let why = ""
+        let last_raw_headers: Option<http.ClientHeaders> = .None
+        let last_finished_ns: u64 = 0u64
         while true {
             let idx = counter.fetch_add(1u64, .Relaxed)
             if idx >= n {
@@ -148,12 +210,37 @@ pub fn run_bench(
                 }
             }
             let t1 = std.perf.now_ns()
+            let http.ClientResponse { status, headers, body, .. } = move resp
             record_sample(mut local, BenchSample {
                 ok: true,
-                status: resp.status,
+                status,
                 latency_ns: if t1 >= t0 { t1 - t0 } else { 0u64 },
-                bytes: resp.body.len(),
+                bytes: body.len(),
             })
+            if options.check_graphql_errors {
+                if coagula.core.detect_graphql_errors(body.view_of()) is .Some(raw_err) {
+                    local.graphql_errors += 1u64
+                    if local.first_graphql_error.len() == 0u64 {
+                        let extracted = coagula.core.extract_first_graphql_error(raw_err)
+                        let scrubbed = coagula.core.redact_credential_fields(coagula.core.redact_secrets(extracted, secrets.view_of()))
+                        local.first_graphql_error = truncate_utf8_bytes(scrubbed, 512u64)
+                    }
+                }
+            }
+            if options.capture_last_headers {
+                last_finished_ns = t1
+                last_raw_headers = .Some(move headers)
+            }
+        }
+        if last_raw_headers is .Some(hdrs) {
+            local.has_last_headers = true
+            local.last_finished_ns = last_finished_ns
+            let converted: Vec<coagula.core.Header> = Vec.with_capacity<coagula.core.Header>(hdrs.len())
+            for entry in hdrs.entries() {
+                let val = std.text.from_utf8_slice(entry.value.view_of()) ?? ""
+                converted.push(coagula.core.Header { name: entry.name.clone(), value: val })
+            }
+            local.last_headers = converted
         }
         local.why = why
         local
@@ -429,6 +516,7 @@ pub fn run_bench_sharded(
     spec: coagula.core.RequestSpec,
     total_requests: u64,
     concurrency: u64,
+    options: BenchOptions = BenchOptions {},
 ) -> coagula.core.BenchReport needs {
     std.sys.Net,
     std.sys.Clock,
@@ -445,8 +533,8 @@ pub fn run_bench_sharded(
     let parsed = try { http.parse_url(spec.url)? } catch {
         http.BadUrl { .. } => return nothing_sent(spec, conc_raw, n, "invalid URL: it needs http:// or https:// and a host")
     }
-    // For HTTPS, delegate to http.Client.Reactor which manages system TLS roots & session pool.
-    if parsed.scheme == .Https {
+    // For HTTPS or when response body/header inspection is requested, delegate to http.Client.Reactor.
+    if parsed.scheme == .Https || options.check_graphql_errors || options.capture_last_headers {
         let cfg = http.ClientReactorConfig {
             allow_http: true,
             allow_private_ips: true,
@@ -454,7 +542,7 @@ pub fn run_bench_sharded(
             max_idle_total: workers + 16u64,
         }
         return provide { http.Client.Reactor(cfg) } {
-            run_bench(spec, n, conc_raw)
+            run_bench(spec, n, conc_raw, options)
         }
     }
 

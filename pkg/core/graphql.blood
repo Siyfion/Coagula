@@ -85,6 +85,48 @@ pub fn detect_graphql_errors(bytes: [u8]) -> Option<str> {
     .None
 }
 
+/// Extracts a concise human-readable summary from a GraphQL `"errors"` JSON array:
+/// the first error's `message` (with `extensions.code` appended when present and not already
+/// mentioned), or the raw JSON of the first error element if it lacks a non-empty `message`.
+/// Non-array or unparseable inputs are returned unchanged.
+pub fn extract_first_graphql_error(errors_json: str) -> str {
+    let b: [u8] = errors_json
+    let cur = std.json.Cursor.new(b)
+    let kind = try { cur.kind()? } catch { std.json.Bad { .. } => return errors_json.clone() }
+    if !(kind is .Array) {
+        return errors_json.clone()
+    }
+    let iter = cur
+    let first_opt = try { iter.next_elem()? } catch { std.json.Bad { .. } => return errors_json.clone() }
+    let .Some(first) = first_opt else {
+        return errors_json.clone()
+    }
+    let msg_opt = try { first.opt_str("message")? } catch { std.json.Bad { .. } => .None }
+    if msg_opt is .Some(msg) {
+        let trimmed = msg.trim()
+        if trimmed.len() > 0u64 {
+            let code_opt: Option<str> = try {
+                if first.get_field("extensions")? is .Some(ext) {
+                    ext.opt_str("code")?
+                } else {
+                    .None
+                }
+            } catch {
+                std.json.Bad { .. } => .None
+            }
+            if code_opt is .Some(code) {
+                let ct = code.trim()
+                if ct.len() > 0u64 && !trimmed.contains(ct) {
+                    return "$trimmed ($ct)"
+                }
+            }
+            return trimmed
+        }
+    }
+    let raw = try { first.raw()? } catch { std.json.Bad { .. } => return errors_json.clone() }
+    std.text.from_utf8_slice(raw) ?? errors_json.clone()
+}
+
 /// Extracts `query` and `variables` from a saved GraphQL JSON body (for Desktop UI auto-population).
 pub fn parse_graphql_body(body: str) -> Option<(str, str)> {
     let b: [u8] = body

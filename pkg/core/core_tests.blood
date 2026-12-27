@@ -176,11 +176,30 @@ test "bench summary excludes transport failures from req/s and caps outlier hist
     assert r.req_per_sec_x10 == 1000u64
     assert r.good_req_per_sec_x10 == 900u64
     assert r.overflow_count >= 1u64
+    r.graphql_errors = 3u64
     let rendered = render_bench_report(r, false)
     assert rendered.contains("100.0 req/s")
     assert rendered.contains("p90 ")
     assert rendered.contains("mean ")
     assert rendered.contains("p99-capped")
+    assert rendered.contains("(graphql errors: 3)")
+}
+
+test "bench throughput rounds req_per_sec to 2 decimal places" {
+    assert calc_req_per_sec(15u64, 2585000000u64) == 5.8
+    assert calc_req_per_sec(30u64, 1875000000u64) == 16.0
+    assert calc_req_per_sec(30u64, 1875900000u64) == 15.99
+    assert calc_req_per_sec(1u64, 3000000000u64) == 0.33
+    assert calc_req_per_sec(0u64, 1000000000u64) == 0.0
+    assert calc_req_per_sec(10u64, 0u64) == 0.0
+    assert std.json.encode(calc_req_per_sec(15u64, 2585000000u64)) == "5.8"
+
+    let samples: Vec<u64> = [1000000u64, 1000000u64, 1000000u64]
+    let statuses: Vec<StatusCount> = [StatusCount { status: 200u16, count: 3u64 }]
+    let r = summarize_bench("http://localhost/ping", "GET", 1u64, 517000000u64, 10u64, 0u64, move samples, move statuses)
+    // 3 / 0.517s = 5.8027... -> rounds to 58 tenths (5.8) instead of floor 5
+    assert r.req_per_sec_x10 == 58u64
+    assert r.good_req_per_sec_x10 == 58u64
 }
 
 test "graphql body builder validates variables JSON and parses back" {
@@ -205,6 +224,11 @@ test "graphql body builder validates variables JSON and parses back" {
     let err_payload = "{\"data\":null,\"errors\":[{\"message\":\"Not authorized\"}]}"
     let err_b: [u8] = err_payload
     assert detect_graphql_errors(err_b) is .Some(_)
+    assert extract_first_graphql_error("[{\"message\":\"Not authorized\"}]") == "Not authorized"
+    assert extract_first_graphql_error("[{\"message\":\"Complexity exceeded\",\"extensions\":{\"code\":\"MAX_COMPLEXITY\"}}]") == "Complexity exceeded (MAX_COMPLEXITY)"
+    assert extract_first_graphql_error("[{\"message\":\"Already mentions MAX_COMPLEXITY\",\"extensions\":{\"code\":\"MAX_COMPLEXITY\"}}]") == "Already mentions MAX_COMPLEXITY"
+    assert extract_first_graphql_error("[{\"code\":42}]") == "{\"code\":42}"
+    assert extract_first_graphql_error("plain error text") == "plain error text"
 }
 
 test "egress policy blocks SSRF, cloud IMDS, traversal, and secret exfiltration" {

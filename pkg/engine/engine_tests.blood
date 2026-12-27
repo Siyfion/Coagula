@@ -244,3 +244,84 @@ test "combining uneven batches counts failed and unsent requests and preserves e
     assert r.total_bytes == 30u64 && r.http_2xx == 3u64 && r.rate_limited_429 == 1u64
     assert r.p50_ns == 10u64 && r.max_ns == 20u64 && r.first_error == "closed"
 }
+
+priv fn bench_graphql_stub() -> http.ClientStubConfig fails { http.InvalidHeader } {
+    let hdrs = http.ClientHeaders.new()
+    hdrs.append("Content-Type", "application/json")?
+    hdrs.append("RateLimit-Remaining", "210")?
+    hdrs.append("Retry-After", "60")?
+    hdrs.append("Set-Cookie", "sid=cookie_secret_value")?
+    let err_body = "{\"data\":null,\"errors\":[{\"message\":\"Complexity exceeded for tok_hdr_secret_123456\",\"extensions\":{\"code\":\"MAX_COMPLEXITY\"}}]}"
+    let r_err = http.StubRoute.ok(.Post, .Exact { path: "/graphql-err" }, 200u16, move hdrs, std.bytes.of_str(err_body))
+    let r_ok = http.StubRoute.text(.Post, .Exact { path: "/graphql-ok" }, 200u16, "{\"data\":{\"ok\":true}}")
+    let cfg = http.ClientStubConfig.empty()
+    let cfg = cfg.with_route(move r_err)
+    cfg.with_route(move r_ok)
+}
+
+test "run_bench inspects graphql errors and scrubs last_headers and error details" {
+    let cfg = bench_graphql_stub()?
+    provide { std.tasks.PoolTasks, http.Client.Stub(cfg) } {
+        let req = coagula.core.RequestSpec.new(.Post, "http://local/graphql-err")
+        req.add_header("Authorization", "Bearer tok_hdr_secret_123456")
+        req.body = "{\"query\":\"{ heavy }\"}"
+        let opts = BenchOptions { check_graphql_errors: true, capture_last_headers: true }
+        let report = run_bench(req, 8u64, 2u64, opts)
+        assert report.succeeded == 8u64
+        assert report.graphql_errors == 8u64
+        assert report.first_graphql_error == "Complexity exceeded for [REDACTED] (MAX_COMPLEXITY)"
+        assert !report.first_graphql_error.contains("tok_hdr_secret_123456")
+        let seen_rl = false
+        let seen_ra = false
+        let seen_cookie = false
+        for h in report.last_headers {
+            if coagula.core.ascii_eq_ignore_case(h.name, "ratelimit-remaining") {
+                assert h.value == "210"
+                seen_rl = true
+            } else if coagula.core.ascii_eq_ignore_case(h.name, "retry-after") {
+                assert h.value == "60"
+                seen_ra = true
+            } else if coagula.core.ascii_eq_ignore_case(h.name, "set-cookie") {
+                assert h.value == "[REDACTED]"
+                seen_cookie = true
+            }
+        }
+        assert seen_rl && seen_ra && seen_cookie
+
+        let ok_req = coagula.core.RequestSpec.new(.Post, "http://local/graphql-ok")
+        ok_req.body = "{\"query\":\"{ ok }\"}"
+        let ok_report = run_bench(ok_req, 4u64, 2u64, opts)
+        assert ok_report.succeeded == 4u64
+        assert ok_report.graphql_errors == 0u64
+        assert ok_report.first_graphql_error == ""
+    }
+}
+
+test "finalize_bench sums graphql_errors and picks latest batch headers" {
+    let earlier = Batch {
+        graphql_errors: 2u64,
+        first_graphql_error: "err one",
+        has_last_headers: true,
+        last_finished_ns: 100u64,
+        last_headers: [coagula.core.Header { name: "RateLimit-Remaining", value: "50" }],
+    }
+    let later = Batch {
+        graphql_errors: 3u64,
+        first_graphql_error: "err two",
+        has_last_headers: true,
+        last_finished_ns: 250u64,
+        last_headers: [
+            coagula.core.Header { name: "RateLimit-Remaining", value: "42" },
+            coagula.core.Header { name: "Set-Cookie", value: "s=secret" },
+        ],
+    }
+    record_sample(mut earlier, BenchSample { ok: true, status: 200u16, latency_ns: 10u64, bytes: 5u64 })
+    record_sample(mut later, BenchSample { ok: true, status: 200u16, latency_ns: 12u64, bytes: 5u64 })
+    let batches: Vec<Batch> = [earlier, later]
+    let r = finalize_bench(coagula.core.RequestSpec.new(.Post, "http://local/graphql"), 2u64, 2u64, 1000u64, batches.view_of())
+    assert r.graphql_errors == 5u64
+    assert r.first_graphql_error == "err one"
+    assert r.last_headers.len() == 2u64
+    assert r.last_headers[0].value == "42"
+    assert r.last_headers[1].value == "[REDACTED]"
+}

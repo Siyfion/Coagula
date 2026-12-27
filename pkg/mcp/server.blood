@@ -94,11 +94,15 @@ priv struct DiffArgs {
 @std.Json(deny_unknown_fields)
 priv struct BenchArgs {
     pub url: str,
-    pub method: str = "GET",
+    pub method: str = "",
     pub requests: u64 = 100u64,
     pub concurrency: u64 = 10u64,
     pub body: str = "",
     pub headers: Vec<coagula.core.Header> = [],
+    pub query: str = "",
+    pub variables_json: str = "",
+    pub operation_name: str = "",
+    pub check_graphql_errors: Option<bool> = .None,
 }
 
 @derive(std.Json)
@@ -268,12 +272,18 @@ priv struct BenchSummary {
     pub failed: u64,
     @std.Json(omit_empty)
     pub first_error: str = "",
+    @std.Json(omit_empty)
+    pub graphql_errors: Option<u64> = .None,
+    @std.Json(omit_empty)
+    pub first_graphql_error: str = "",
     pub concurrency: u64,
     pub wall_ms: u64,
-    pub req_per_sec: u64,
+    pub req_per_sec: f64,
     pub bytes: u64,
     pub statuses: Map<str, u64>,
     pub latency_us: LatencyUs,
+    @std.Json(omit_empty)
+    pub last_headers: Map<str, str> = Map.new<str, str>(),
 }
 
 @derive(std.Json)
@@ -359,8 +369,8 @@ pub fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
     )?)
     tools.push(make_tool(
         "coagula_bench",
-        "Load-test a URL: throughput, latency percentiles in microseconds, and status counts. Policy limits apply (default 1000 requests, 32 at a time).",
-        "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"method\":{\"type\":\"string\",\"enum\":[\"GET\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\",\"HEAD\",\"OPTIONS\"],\"default\":\"GET\"},\"requests\":{\"type\":\"integer\",\"default\":100,\"minimum\":1},\"concurrency\":{\"type\":\"integer\",\"default\":10,\"minimum\":1},\"headers\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"name\",\"value\"]}},\"body\":{\"type\":\"string\"}},\"required\":[\"url\"],\"additionalProperties\":false}",
+        "Load-test an HTTP or GraphQL URL: throughput (req/s), latency percentiles in microseconds, status counts, and key headers from the final response. Pass query (optional variables_json/operation_name) for GraphQL POST mode with automatic GraphQL error tallying, or check_graphql_errors=true for raw JSON bodies. Policy limits apply (default 1000 requests, 32 at a time).",
+        "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"method\":{\"type\":\"string\",\"enum\":[\"GET\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\",\"HEAD\",\"OPTIONS\"],\"description\":\"Defaults to POST when query is set, otherwise GET.\"},\"requests\":{\"type\":\"integer\",\"default\":100,\"minimum\":1},\"concurrency\":{\"type\":\"integer\",\"default\":10,\"minimum\":1},\"headers\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"name\",\"value\"]}},\"body\":{\"type\":\"string\",\"description\":\"Sent verbatim as the request body. JSON object/array bodies default to Content-Type: application/json unless set in headers; set Content-Type explicitly in headers for other formats. Cannot be combined with query.\"},\"query\":{\"type\":\"string\",\"description\":\"GraphQL query or mutation. Sends a JSON POST with Content-Type: application/json and automatically tallies GraphQL errors.\"},\"variables_json\":{\"type\":\"string\",\"description\":\"GraphQL variables as a JSON object string (requires query).\"},\"operation_name\":{\"type\":\"string\",\"description\":\"GraphQL operationName (requires query).\"},\"check_graphql_errors\":{\"type\":\"boolean\",\"description\":\"Inspect completed JSON responses for a non-empty top-level errors array and tally graphql_errors. Defaults to true when query is set, false otherwise.\"}},\"required\":[\"url\"],\"additionalProperties\":false}",
         false,
         true,
         false,
@@ -948,15 +958,68 @@ priv fn handle_bench(call: mcp.Tool.Call, rt: Runtime) -> mcp.Tool.Result needs 
     if args.requests == 0u64 || args.concurrency == 0u64 {
         return mcp.Tool.Result.error("requests and concurrency must be positive. Nothing was sent.")
     }
-    let method = match parse_method(args.method) {
-        .Ok(m) => m
-        .Err(msg) => return mcp.Tool.Result.error(msg)
+    let has_query = args.query.len() > 0u64
+    let spec = if has_query {
+        if args.query.trim().len() == 0u64 {
+            return mcp.Tool.Result.error("query must not be empty. Nothing was sent.")
+        }
+        if args.body.len() > 0u64 {
+            return mcp.Tool.Result.error("Pass either query or body, not both. Nothing was sent.")
+        }
+        if args.method.len() > 0u64 {
+            let m = match parse_method(args.method) {
+                .Ok(m) => m
+                .Err(msg) => return mcp.Tool.Result.error(msg)
+            }
+            if m != .Post {
+                return mcp.Tool.Result.error("GraphQL mode requires POST; omit method or use POST. Nothing was sent.")
+            }
+        }
+        let built = try {
+            coagula.core.build_graphql_request(coagula.core.GraphQlSpec {
+                url: args.url,
+                query: args.query,
+                variables_json: args.variables_json,
+                operation_name: args.operation_name,
+            })?
+        } catch {
+            e => return mcp.Tool.Result.error("Invalid GraphQL request: $e. Nothing was sent.")
+        }
+        for h in args.headers {
+            if h.enabled && (coagula.core.ascii_eq_ignore_case(h.name, "content-type") || coagula.core.ascii_eq_ignore_case(h.name, "accept")) {
+                for eh in mut built.headers {
+                    if coagula.core.ascii_eq_ignore_case(eh.name, h.name) {
+                        eh.enabled = false
+                    }
+                }
+            }
+            built.headers.push(h.clone())
+        }
+        built
+    } else {
+        if args.variables_json.len() > 0u64 || args.operation_name.len() > 0u64 {
+            return mcp.Tool.Result.error("variables_json and operation_name require query. Nothing was sent.")
+        }
+        let method = if args.method.len() == 0u64 {
+            coagula.core.HttpMethod.Get
+        } else {
+            match parse_method(args.method) {
+                .Ok(m) => m
+                .Err(msg) => return mcp.Tool.Result.error(msg)
+            }
+        }
+        coagula.core.RequestSpec { method, url: args.url, headers: args.headers, body: args.body }
     }
-    let spec = coagula.core.RequestSpec { method, url: args.url, headers: args.headers, body: args.body }
+    let check_gql = args.check_graphql_errors ?? has_query
     if policy_problem(rt, spec, args.requests, args.concurrency) is .Some(msg) {
         return mcp.Tool.Result.error(msg)
     }
-    let r = coagula.engine.run_bench(spec, args.requests, args.concurrency)
+    let r = coagula.engine.run_bench(
+        spec,
+        args.requests,
+        args.concurrency,
+        coagula.engine.BenchOptions { check_graphql_errors: check_gql, capture_last_headers: true },
+    )
     let statuses: Map<str, u64> = Map.new<str, u64>()
     for s in r.statuses {
         statuses.insert("${s.status}", s.count)
@@ -966,9 +1029,11 @@ priv fn handle_bench(call: mcp.Tool.Call, rt: Runtime) -> mcp.Tool.Result needs 
         succeeded: r.succeeded,
         failed: r.failed,
         first_error: r.first_error.clone(),
+        graphql_errors: if check_gql { .Some(r.graphql_errors) } else { .None },
+        first_graphql_error: if check_gql { r.first_graphql_error.clone() } else { "" },
         concurrency: r.concurrency,
         wall_ms: r.wall_ns / 1000000u64,
-        req_per_sec: r.req_per_sec_x10 / 10u64,
+        req_per_sec: coagula.core.calc_req_per_sec(r.succeeded, r.wall_ns),
         bytes: r.total_bytes,
         statuses,
         latency_us: LatencyUs {
@@ -980,6 +1045,7 @@ priv fn handle_bench(call: mcp.Tool.Call, rt: Runtime) -> mcp.Tool.Result needs 
             p99: r.p99_ns / 1000u64,
             max: r.max_ns / 1000u64,
         },
+        last_headers: header_map(r.last_headers.view_of(), "key"),
     })
     if r.succeeded == 0u64 { mcp.Tool.Result.error(text) } else { mcp.Tool.Result.text(text) }
 }
