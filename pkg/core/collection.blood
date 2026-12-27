@@ -100,7 +100,7 @@ pub fn parse_collection_toml(text: str) -> Collection fails { CollectionError } 
                 method,
                 url,
                 body: item.get_str("body") ?? "",
-                timeout_ms: (item.get_int("timeout_ms") ?? 30000i64).to_u64(),
+                timeout_ms: std.num.max(item.get_int("timeout_ms") ?? 30000i64, 0i64).to_u64(),
                 follow_redirects: item.get_bool("follow_redirects") ?? true,
                 description: item.get_str("description") ?? "",
             }
@@ -163,12 +163,12 @@ priv fn write_headers(mut out: std.bytes.Bytes, table: str, headers: [Header], e
 }
 
 /// Repeated field names cannot be represented by duplicate TOML keys.
-priv fn write_request_headers(mut out: std.bytes.Bytes, headers: [Header]) {
+priv fn write_scoped_headers(mut out: std.bytes.Bytes, scope: str, headers: [Header]) {
     let seen = Set.new<str>()
     for h in headers {
         if !seen.insert(h.name.clone()) {
             for row in headers {
-                out.push_str("[[request.header]]\n")
+                out.push_str("[[$scope.header]]\n")
                 write_str_field(mut out, "name", row.name)
                 write_str_field(mut out, "value", row.value)
                 if !row.enabled { out.push_str("enabled = false\n") }
@@ -176,8 +176,12 @@ priv fn write_request_headers(mut out: std.bytes.Bytes, headers: [Header]) {
             return
         }
     }
-    write_headers(mut out, "request.headers", headers, true)
-    write_headers(mut out, "request.disabled_headers", headers, false)
+    write_headers(mut out, "$scope.headers", headers, true)
+    write_headers(mut out, "$scope.disabled_headers", headers, false)
+}
+
+priv fn write_request_headers(mut out: std.bytes.Bytes, headers: [Header]) {
+    write_scoped_headers(mut out, "request", headers)
 }
 
 priv fn write_workflow(mut out: std.bytes.Bytes, wf: WorkflowSpec) {
@@ -201,7 +205,7 @@ priv fn write_workflow(mut out: std.bytes.Bytes, wf: WorkflowSpec) {
         if st.max_retries > 0u64 {
             write_int_field(mut out, "max_retries", st.max_retries)
         }
-        write_headers(mut out, "workflow.step.headers", st.headers.view_of(), true)
+        write_scoped_headers(mut out, "workflow.step", st.headers.view_of())
         if st.extract.len() > 0u64 {
             out.push_str("[workflow.step.extract]\n")
             for x in st.extract {
@@ -446,6 +450,11 @@ pub fn diff_responses_with_options(
         unified_diff: "",
     }
     if left.is_binary == right.is_binary && std.bytes.eq(left.body.view_of(), right.body.view_of()) {
+        return result
+    }
+    if left.is_binary || right.is_binary {
+        result.body_changed = true
+        result.unified_diff = "Binary payloads differ (${left.body.len()} bytes vs ${right.body.len()} bytes)"
         return result
     }
     let left_norm = normalize_json_for_diff(left.body_text(), ignore_fields)

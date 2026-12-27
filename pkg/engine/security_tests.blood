@@ -104,3 +104,35 @@ test "a failing workflow step reports neither saved nor extracted secrets" {
         assert !shown.contains("tok_secret_xyz")
     }
 }
+
+test "restrict_secrets_to_collection binds each secret only to hosts of requests that use it" {
+    provide { std.sys.Host, http.Client.Stub(hops()?) } {
+        let env = coagula.core.Environment.new("dev")
+        env.set("TOKEN", "tok_secret_xyz_long_12345", true)
+        env.set("UNUSED_SECRET", "tok_never_referenced_99999", true)
+
+        let authed = coagula.core.RequestSpec.new(.Get, "https://api.test/end")
+        authed.add_header("Authorization", "Bearer {{TOKEN}}")
+        let public_req = coagula.core.RequestSpec.new(.Get, "https://other.test/end")
+        let col = coagula.core.Collection { requests: [authed, public_req] }
+
+        let pol = restrict_secrets_to_collection(coagula.core.EgressPolicy.mcp_default(), col, env)
+        // TOKEN may go to api.test, NOT to other.test even though other.test is in the collection!
+        let ok = run_workflow(keyed_step("https://api.test/end"), .Some(col.clone()), env, pol)
+        assert ok.passed
+        let cross_host = run_workflow(keyed_step("https://other.test/end"), .Some(col.clone()), env, pol)
+        assert !cross_host.passed
+
+        // UNUSED_SECRET is referenced by no saved request, so inline steps cannot send it anywhere.
+        let unused_wf = coagula.core.WorkflowSpec {
+            name: "u",
+            steps: [coagula.core.WorkflowStep {
+                url: "https://api.test/end",
+                headers: [coagula.core.Header { name: "X-Key", value: "{{UNUSED_SECRET}}" }],
+            }],
+        }
+        let unused_res = run_workflow(unused_wf, .Some(col), env, pol)
+        assert !unused_res.passed
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}

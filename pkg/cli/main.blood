@@ -319,7 +319,10 @@ priv fn render_response_output(resp: coagula.core.ResponseData, o: OutputFlags) 
         let clipped = false
         let text = if !o.extract.is_empty() {
             try { coagula.core.extract_json_path(resp.body.view_of(), o.extract)? } catch {
-                e => return complain(e.describe())
+                e => {
+                    let rc = complain(e.describe())
+                    return if done == EXIT_HTTP_ERROR { EXIT_HTTP_ERROR } else { rc }
+                }
             }
         } else {
             try {
@@ -330,7 +333,10 @@ priv fn render_response_output(resp: coagula.core.ResponseData, o: OutputFlags) 
                 clipped = preview.truncated
                 preview.text
             } catch {
-                e => return complain("the response is not JSON: ${e.format()}")
+                e => {
+                    let rc = complain("the response is not JSON: ${e.format()}")
+                    return if done == EXIT_HTTP_ERROR { EXIT_HTTP_ERROR } else { rc }
+                }
             }
         }
         if o.json {
@@ -460,13 +466,11 @@ priv fn cmd_graphql(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio, st
             operation_name: op_name,
         })?
     } catch {
-        e => fail Usage { message: "invalid GraphQL request: $e" }
+        e => fail Usage { message: "invalid GraphQL request: ${e.describe()}" }
     }
     req.follow_redirects = extra.follow_redirects
     req.timeout_ms = extra.timeout_ms
-    for h in extra.headers {
-        req.add_header(h.name, h.value)
-    }
+    coagula.core.merge_graphql_headers(mut req, extra.headers.view_of())
     send_and_print(req, o)
 }
 
@@ -508,12 +512,14 @@ priv fn cmd_run(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio, std.sy
     let req_name = args.next() ?? fail Usage { message: usage.clone() }
     let env_name = ""
     let no_redirects = false
+    let timeout_override: Option<u64> = .None
     let vars: Vec<str> = []
     let o = OutputFlags { color: default_color(1) }
     while args.next() is .Some(a) {
         match a {
             "--env" => env_name = args.value(a)?
             "--var" => vars.push(args.value(a)?)
+            "--timeout" => timeout_override = .Some(args.number(a)?)
             "--no-redirects" => no_redirects = true
             _ => {
                 if !o.take(a, mut args)? {
@@ -529,6 +535,9 @@ priv fn cmd_run(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio, std.sy
     let req = col.runnable_request(req_name) ?? return complain("no request named '$req_name' in '$file' (available: ${coagula.core.join_comma(col.request_names().view_of())})")
     if no_redirects {
         req.follow_redirects = false
+    }
+    if timeout_override is .Some(ms) {
+        req.timeout_ms = ms
     }
     let env = ready_env(col, env_name)?
     for kv in vars {
@@ -563,6 +572,7 @@ priv fn cmd_bench(mut args: Args) -> u8 needs {
     std.sys.Fs,
 } fails { Usage } {
     let req = coagula.core.RequestSpec.new(.Get, "")
+    let picked = false
     let n: u64 = 100u64
     let conc: u64 = 16u64
     let as_json = false
@@ -575,6 +585,7 @@ priv fn cmd_bench(mut args: Args) -> u8 needs {
             "--no-color" => use_color = false
             _ => {
                 if take_request_flag(mut req, a, mut args)? {
+                    picked = picked || a == "-X" || a == "--method" || a == "--request"
                     continue
                 }
                 if a.starts_with("-") || req.url.len() > 0u64 {
@@ -586,6 +597,9 @@ priv fn cmd_bench(mut args: Args) -> u8 needs {
     }
     if req.url.len() == 0u64 {
         fail Usage { message: "usage: coagula bench <URL> [-n 100] [-c 16] [-X METHOD] [-H 'K: V'] [-d body] [--json]" }
+    }
+    if !picked && req.body.len() > 0u64 {
+        req.method = .Post
     }
     if n == 0u64 || conc == 0u64 {
         fail Usage { message: "requests and concurrency must be positive" }
@@ -607,6 +621,7 @@ priv fn cmd_diff(mut args: Args) -> u8 needs { http.Client, std.tasks.Tasks, std
     let left_label = "left"
     let right_label = "right"
     let both = coagula.core.RequestSpec {}
+    let picked = false
     let ignore_fields: Vec<str> = []
     let max_bytes: u64 = 0u64
     let as_json = false
@@ -621,6 +636,7 @@ priv fn cmd_diff(mut args: Args) -> u8 needs { http.Client, std.tasks.Tasks, std
             "--no-color" => use_color = false
             _ => {
                 if take_request_flag(mut both, a, mut args)? {
+                    picked = picked || a == "-X" || a == "--method" || a == "--request"
                     continue
                 }
                 if a.starts_with("-") || urls.len() == 2u64 {
@@ -632,6 +648,9 @@ priv fn cmd_diff(mut args: Args) -> u8 needs { http.Client, std.tasks.Tasks, std
     }
     if urls.len() < 2u64 {
         fail Usage { message: "usage: coagula diff <LEFT_URL> <RIGHT_URL> [--left-label A] [--right-label B] [-X METHOD] [-H 'K: V'] [--ignore FIELD] [--json]" }
+    }
+    if !picked && both.body.len() > 0u64 {
+        both.method = .Post
     }
     let lreq = both.clone()
     lreq.url = urls[0].clone()
@@ -795,9 +814,14 @@ priv fn cmd_history(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             i += 1u64
             search = args[i].clone()
         } else if a == "--limit" {
-            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '--limit' requires a number"); return 2u8 }
+            if i + 1u64 >= args.len() { std.sys.Stdio.eprintln("coagula: '--limit' requires a positive number"); return 2u8 }
             i += 1u64
-            limit = std.num.parse_i64(args[i]) ?? 20i64
+            let parsed = std.num.parse_i64(args[i]) ?? -1i64
+            if parsed <= 0i64 {
+                std.sys.Stdio.eprintln("coagula: '--limit' must be a positive number, got '${args[i]}'")
+                return 2u8
+            }
+            limit = parsed
         } else if a == "--json" {
             as_json = true
         } else if a != "--no-color" {
@@ -827,8 +851,8 @@ priv fn cmd_history(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         print_line(std.json.encode(rows))
     } else {
         for r in rows {
-            let dur = coagula.core.format_duration_ns(r.duration_ns.to_u64())
-            let sz = coagula.core.format_bytes(r.size_bytes.to_u64())
+            let dur = coagula.core.format_duration_ns(std.num.max(r.duration_ns, 0i64).to_u64())
+            let sz = coagula.core.format_bytes(std.num.max(r.size_bytes, 0i64).to_u64())
             print_line("#${r.id} [${r.actor}] ${r.status}  ${r.method}  ${r.url}  ($dur, $sz)")
         }
     }
@@ -1052,7 +1076,6 @@ pub fn main() -> u8 {
         let args = std.os.args()
         try {
             let cmd = if args.len() > 0u64 { args[0].clone() } else { "help" }
-            let rest = Args { items: args.clone(), at: 1u64 }
             if args.len() > 1u64 && (args[1] == "--help" || args[1] == "-h") {
                 cmd = "help"
             }
@@ -1070,6 +1093,7 @@ pub fn main() -> u8 {
                 "history" => return provide { std.sys.SystemFs, std.sys.Clock.Live } { cmd_history(args.view_of()) }
                 _ => ()
             }
+            let rest = Args { items: args, at: 1u64 }
 
             // Single requests use lightweight ClientFetch (no PoolTasks / Reactor threads!)
             let verb = coagula.core.HttpMethod.from_str(cmd)
@@ -1165,7 +1189,7 @@ pub fn main() -> u8 {
                     http.Client.Reactor(reactor_config(true)),
                     http.Client.Decompress(67108864u64),
                 } {
-                    let opened = open_collection(args.view_of())
+                    let opened = open_collection(rest.items.view_of())
                     if opened.problem.len() > 0u64 {
                         return complain(opened.problem)
                     }
@@ -1183,7 +1207,7 @@ pub fn main() -> u8 {
                     http.Client.Decompress(67108864u64),
                     ui.WindowHost,
                 } {
-                    let opened = open_collection(args.view_of())
+                    let opened = open_collection(rest.items.view_of())
                     try {
                         provide { sql.sqlite.Open("coagula-history.db", sql.sqlite.OpenOptions {}) } {
                             coagula.ui.launch_desktop_with_path(opened.collection, opened.path, "coagula-history.db", opened.problem)

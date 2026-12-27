@@ -171,3 +171,141 @@ test "a shape respects even small byte budgets and validates the whole document"
     let bad = try { let _ = extract_json_shape("{} {}")?; false } catch { std.json.Bad { .. } => true }
     assert bad
 }
+
+test "url authority validation and expanded IPv4/IPv6 SSRF and metadata checks" {
+    let pol = EgressPolicy.mcp_default()
+    // Reject userinfo, invalid ports, trailing junk after IPv6 ], and invalid IPv6 literals
+    for bad_url in [
+        "https://user:pass@api.example.com/",
+        "https://api.example.com:0/",
+        "https://api.example.com:99999/",
+        "https://api.example.com:abc/",
+        "http://[::1]junk/",
+        "http://[not-an-ip]/",
+    ] {
+        let refused = match try extract_url_host(bad_url) {
+            .Err(.InvalidUrl { .. }) => true
+            _ => false
+        }
+        assert refused
+    }
+    // Expanded IPv6 embedded IPv4 and reserved ranges
+    for priv_url in [
+        "http://[2002:7f00:0001::1]/",
+        "http://[64:ff9b:1::10.0.0.1]/",
+        "http://[::ffff:0:127.0.0.1]/",
+        "http://198.18.0.1/",
+        "http://224.0.0.1/",
+        "http://255.255.255.255/",
+        "http://[ff02::1]/",
+        "http://[2001:db8::1]/",
+    ] {
+        assert denies(pol, priv_url)
+    }
+    // Cloud metadata in 6to4, Alibaba IMDS, and trailing-dot forms stays blocked even in local_dev
+    let dev = EgressPolicy.local_dev()
+    assert denies(dev, "http://[2002:a9fe:a9fe::1]/")
+    assert denies(dev, "http://100.100.100.200/latest/meta-data/")
+    assert is_cloud_metadata_host("metadata.google.internal.")
+    assert is_private_or_local_host("localhost.")
+}
+
+test "workspace path policy blocks drive-relative paths, folds dots, and enforces resolved roots" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let pol = EgressPolicy.mcp_default()
+        pol.workspace_roots = [dir.path().clone()]
+        let drive_rel = match try check_policy_path(pol, "C:secret.coag.toml") {
+            .Err(.PathOutsideWorkspace { .. }) => true
+            _ => false
+        }
+        assert drive_rel
+        let ok_file = "${dir.path()}/./sub/../col.coag.toml"
+        let has_dotdot = match try check_policy_path(pol, ok_file) {
+            .Err(.PathOutsideWorkspace { .. }) => true
+            _ => false
+        }
+        assert has_dotdot
+        let good = "${dir.path()}/./col.coag.toml"
+        std.sys.Fs.write("${dir.path()}/col.coag.toml", std.bytes.of_str("name = \"ok\"\n"))?
+        check_policy_path_resolved(pol, good)?
+        let other = std.r#test.TempDir.new()?
+        defer other.close_quiet()
+        let outside = "${other.path()}/escape.coag.toml"
+        std.sys.Fs.write(outside, std.bytes.of_str("name = \"out\"\n"))?
+        let blocked = match try check_policy_path_resolved(pol, outside) {
+            .Err(.PathOutsideWorkspace { .. }) => true
+            _ => false
+        }
+        assert blocked
+    }
+}
+
+test "sensitive headers cover GitLab and public API auth headers and URL userinfo redaction" {
+    for h in [
+        "PRIVATE-TOKEN",
+        "JOB-TOKEN",
+        "x-api-token",
+        "X-Signature",
+        "App-Key",
+        "X-Amz-Security-Token",
+        "X-CSRF-Token",
+        "Proxy-Authenticate",
+        "WWW-Authenticate",
+    ] {
+        assert is_sensitive_header(h)
+    }
+    assert !is_sensitive_header("Content-Type")
+    assert !is_sensitive_header("Accept")
+    assert !is_sensitive_header("X-Next-Page-Token")
+    assert redact_url_credentials("https://user:s3cret@api.example.com/v1?api_key=tok123&ok=1")
+        == "https://[REDACTED]@api.example.com/v1?api_key=[REDACTED]&ok=1"
+}
+
+test "json paths preserve dollar-prefixed keys, reject -0 in preflight, and handle escaped keys" {
+    let doc: [u8] = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"root","a\"b":42,"u\u002ek":99,"items":[1,2]}"#
+    assert extract_json_path(doc, r#"$schema"#)? == "\"https://json-schema.org/draft/2020-12/schema\""
+    assert extract_json_path(doc, r#"$id"#)? == "\"root\""
+    assert extract_json_path(doc, r#"$.$id"#)? == "\"root\""
+    assert extract_json_path(doc, r#"["a\"b"]"#)? == "42"
+    assert extract_json_path(doc, "['a\"b']")? == "42"
+    assert extract_json_path(doc, "[\"u.k\"]")? == "99"
+    check_json_path(r#"["a\"b"]"#)?
+    let neg_zero_bad = match try check_json_path("items[-0]") {
+        .Err(.InvalidPath { .. }) => true
+        _ => false
+    }
+    assert neg_zero_bad
+}
+
+test "curl import supports ANSI-C quoting, --flag=value, --, fractional timeout, and rejects overflow" {
+    let r = parse_curl("curl --request=POST --header=\"X-Tag: v1\" --max-time=0.5 --data-raw $'{\"msg\":\"it\\'s\\nfast\"}' -- https://api.example.com/v1")?
+    assert r.method == .Post
+    assert r.url == "https://api.example.com/v1"
+    assert r.header_value("x-tag") == .Some("v1")
+    assert r.timeout_ms == 500u64
+    assert r.body == "{\"msg\":\"it's\nfast\"}"
+    assert curl_error("curl -m 18446744073709552 https://api.example.com/").contains("-m")
+}
+
+test "binary diffs report differences and workflow TOML clamps negatives and keeps repeated headers" {
+    let a = ResponseData { status: 200u16, body: [0x89u8, 0x50u8, 0x4eu8, 0x47u8], is_binary: true }
+    let b = ResponseData { status: 200u16, body: [0x89u8, 0x50u8, 0x4eu8, 0x00u8, 0x01u8], is_binary: true }
+    let d = diff_responses("left", a, "right", b)
+    assert d.body_changed
+    assert d.unified_diff.contains("Binary payloads differ")
+
+    let neg_toml = "name = \"neg\"\n[[request]]\nname = \"r\"\nmethod = \"GET\"\nurl = \"http://local\"\ntimeout_ms = -5\n[[workflow]]\nname = \"w\"\n[[workflow.step]]\nname = \"s\"\nurl = \"http://local\"\nmax_retries = -1\nassert_status = -2\n"
+    let col = parse_collection_toml(neg_toml)?
+    assert col.requests[0].timeout_ms == 0u64
+    assert col.workflows[0].steps[0].max_retries == 0u64
+    assert col.workflows[0].steps[0].assert_status == 0u16
+
+    col.workflows[0].steps[0].headers = [
+        Header { name: "X-Tag", value: "one", enabled: true },
+        Header { name: "X-Tag", value: "two", enabled: false },
+    ]
+    let rt = parse_collection_toml(serialize_collection_toml(col))?
+    assert rt.workflows[0].steps[0].headers == col.workflows[0].steps[0].headers
+}

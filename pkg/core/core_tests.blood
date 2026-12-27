@@ -218,6 +218,7 @@ test "graphql body builder validates variables JSON and parses back" {
         let _ = build_graphql_body(q, "{not valid json", "")?
     } catch {
         GraphQlError.InvalidVariables { .. } => { rejected = true }
+        GraphQlError.EmptyQuery => { rejected = false }
     }
     assert rejected
 

@@ -49,7 +49,20 @@ $unauthRequests = @(
 
 $requests = @($unauthRequests)
 if ($IncludeAuth) {
-    Write-Host "Note: -IncludeAuth requested; running all unauthenticated requests plus any configured authenticated endpoints requires env vars set." -ForegroundColor DarkGray
+    $authByEnv = @(
+        @{ Name = "github_graphql_viewer"; Env = @("GITHUB_TOKEN") },
+        @{ Name = "cloudflare_verify_token"; Env = @("CLOUDFLARE_API_TOKEN") },
+        @{ Name = "vercel_user"; Env = @("VERCEL_TOKEN") },
+        @{ Name = "slack_auth_test"; Env = @("SLACK_TOKEN") },
+        @{ Name = "stripe_balance"; Env = @("STRIPE_API_KEY") }
+    )
+    foreach ($entry in $authByEnv) {
+        $allSet = $true
+        foreach ($v in $entry.Env) {
+            if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($v))) { $allSet = $false; break }
+        }
+        if ($allSet) { $requests += $entry.Name }
+    }
 }
 
 $passed = 0

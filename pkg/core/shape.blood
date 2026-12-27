@@ -637,14 +637,18 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
         let j = std.bytes.find_byte2(b, i, n, 46u8, 91u8)
         return extract_index_at(bytes, cur_at, parse_u64_slice(b[i..j], path)?, path, b, j)?
     }
-    // `["odd.key"]` names a key that contains dots or brackets.
+    // `["odd.key"]` or `["a\"b"]` names a key that contains dots, brackets, or quotes.
     if b[i] == 91u8 && i + 1u64 < n && (b[i + 1u64] == 34u8 || b[i + 1u64] == 39u8) {
-        let quote = b[i + 1u64]
-        let end = std.bytes.find_byte(b, i + 2u64, n, quote)
-        if end + 1u64 >= n || b[end + 1u64] != 93u8 {
+        let .Some(scanned) = scan_bracket_quoted_key(b, i + 1u64) else {
             fail .InvalidPath { path: path.clone() }
         }
-        return extract_key_at(bytes, cur_at, b[(i + 2u64)..end], path, b, end + 2u64)?
+        let close = scanned.0
+        let has_escape = scanned.1
+        if has_escape {
+            let unescaped = unescape_bracket_key(b[(i + 2u64)..close])
+            return extract_key_at(bytes, cur_at, unescaped.view_of(), path, b, close + 2u64)?
+        }
+        return extract_key_at(bytes, cur_at, b[(i + 2u64)..close], path, b, close + 2u64)?
     }
     if b[i] == 91u8 {
         let start = i + 1u64
@@ -789,7 +793,7 @@ priv fn extract_path_at(bytes: [u8], val_at: u64, path: str, b: [u8], pos: u64) 
         if idx_slice.len() > 1u64 && idx_slice[0] == 45u8 {
             let mag = parse_u64_slice(idx_slice[1..idx_slice.len()], path)?
             if mag == 0u64 {
-                fail .NotFound { path: path.clone(), available_keys: [] }
+                fail .InvalidPath { path: path.clone() }
             }
             if mag == 1u64 {
                 let at = std.json.skip_ws(bytes, cur_at + 1u64)
@@ -904,8 +908,20 @@ priv fn extract_key_at(bytes: [u8], cur_at: u64, want_key: [u8], path: str, b: [
             let key_raw = try { parse_obj_key_colon(bytes, mut at, 1u64)? } catch {
                 e => fail .BadJson { message: e.format() }
             }
-            if key_raw.len() >= 2u64 && std.bytes.eq(key_raw[1..(key_raw.len() - 1u64)], want_key) {
-                return extract_path_at(bytes, at, path, b, rest_pos)?
+            if key_raw.len() >= 2u64 {
+                let inner = key_raw[1..(key_raw.len() - 1u64)]
+                let matched = std.bytes.eq(inner, want_key)
+                if !matched && inner.len() > want_key.len() && std.bytes.find_byte(inner, 0u64, inner.len(), 92u8) < inner.len() {
+                    let raw_key = std.text.from_utf8_slice(key_raw) ?? ""
+                    let decoded_opt: Option<str> = try { .Some(std.json.decode<str>(raw_key)?) } catch { std.json.Bad { .. } => .None }
+                    if decoded_opt is .Some(decoded) {
+                        let db: [u8] = decoded
+                        matched = std.bytes.eq(db, want_key)
+                    }
+                }
+                if matched {
+                    return extract_path_at(bytes, at, path, b, rest_pos)?
+                }
             }
             try { std.json.skip_value_at(bytes, mut at, 1u64)? } catch {
                 e => fail .BadJson { message: e.format() }
@@ -926,22 +942,98 @@ priv fn extract_key_at(bytes: [u8], cur_at: u64, want_key: [u8], path: str, b: [
     fail .NotFound { path: path.clone(), available_keys: collect_object_keys_at(bytes, cur_at, 16u64) }
 }
 
+priv fn skip_root_dollar(b: [u8]) -> u64 {
+    if b.len() == 1u64 && b[0] == 36u8 {
+        return 1u64
+    }
+    if b.len() >= 2u64 && b[0] == 36u8 && (b[1] == 46u8 || b[1] == 91u8) {
+        return 1u64
+    }
+    0u64
+}
+
+/// Scans a quoted bracket key starting at `quote_idx` (`"` or `'`), supporting backslash escapes.
+/// Returns `(close_quote_idx, has_escape)` when followed immediately by `]`.
+priv fn scan_bracket_quoted_key(b: [u8], quote_idx: u64) -> Option<(u64, bool)> {
+    let n = b.len()
+    let quote = b[quote_idx]
+    let i = quote_idx + 1u64
+    let has_escape = false
+    while i < n {
+        if b[i] == 92u8 {
+            has_escape = true
+            i += 2u64
+            continue
+        }
+        if b[i] == quote {
+            if i + 1u64 < n && b[i + 1u64] == 93u8 {
+                return .Some((i, has_escape))
+            }
+            return .None
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn unescape_bracket_key(raw: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 92u8 && i + 1u64 < raw.len() {
+            let nxt = raw[i + 1u64]
+            if nxt == 110u8 {
+                out.push_byte(10u8)
+            } else if nxt == 114u8 {
+                out.push_byte(13u8)
+            } else if nxt == 116u8 {
+                out.push_byte(9u8)
+            } else {
+                out.push_byte(nxt)
+            }
+            i += 2u64
+        } else {
+            out.push_byte(raw[i])
+            i += 1u64
+        }
+    }
+    out
+}
+
 priv fn is_index_expr(e: [u8]) -> bool {
     if e.len() == 1u64 && e[0] == 42u8 {
         return true
     }
     let colons: u64 = 0u64
     let digits: u64 = 0u64
+    let seg_neg = false
+    let seg_nonzero = false
     for i in 0..e.len() {
         let c = e[i]
         if c == 58u8 {
+            if seg_neg && digits == 0u64 {
+                return false
+            }
             colons += 1u64
             digits = 0u64
+            seg_neg = false
+            seg_nonzero = false
         } else if c >= 48u8 && c <= 57u8 {
             digits += 1u64
-        } else if c != 45u8 || digits > 0u64 || (i > 0u64 && e[i - 1u64] == 45u8) {
+            if c != 48u8 {
+                seg_nonzero = true
+            }
+        } else if c == 45u8 && digits == 0u64 && !seg_neg {
+            seg_neg = true
+        } else {
             return false
         }
+    }
+    if seg_neg && digits == 0u64 {
+        return false
+    }
+    if colons == 0u64 && seg_neg && !seg_nonzero {
+        return false
     }
     colons == 1u64 || (colons == 0u64 && digits > 0u64)
 }
@@ -950,18 +1042,17 @@ priv fn is_index_expr(e: [u8]) -> bool {
 pub fn check_json_path(path: str) fails { ExtractError } {
     let b: [u8] = path
     let n = b.len()
-    let i: u64 = 0u64
+    let i: u64 = skip_root_dollar(b)
     while i < n {
         if b[i] == 46u8 {
             i += 1u64
         } else if b[i] != 91u8 {
             i = std.bytes.find_byte2(b, i, n, 46u8, 91u8)
         } else if i + 1u64 < n && (b[i + 1u64] == 34u8 || b[i + 1u64] == 39u8) {
-            let end = std.bytes.find_byte(b, i + 2u64, n, b[i + 1u64])
-            if end + 1u64 >= n || b[end + 1u64] != 93u8 {
+            let .Some(scanned) = scan_bracket_quoted_key(b, i + 1u64) else {
                 fail .InvalidPath { path: path.clone() }
             }
-            i = end + 2u64
+            i = scanned.0 + 2u64
         } else {
             let end = std.bytes.find_byte(b, i, n, 93u8)
             if end >= n || !is_index_expr(b[(i + 1u64)..end]) {
@@ -996,9 +1087,6 @@ pub fn ExtractError.describe(e: ExtractError) -> str {
 /// `items[-1].id`, `items[*].name`, or `items[0:5].id` directly in a single zero-DOM pass.
 pub fn extract_json_path(bytes: [u8], path: str) -> str fails { ExtractError } {
     let b: [u8] = path
-    let i: u64 = 0u64
-    if i < b.len() && b[i] == 36u8 {
-        i += 1u64
-    }
+    let i: u64 = skip_root_dollar(b)
     extract_path_at(bytes, 0u64, path, b, i)?
 }
