@@ -581,8 +581,8 @@
 
   // --- BAND 6: Live curl -> .coag.toml Converter ---
   const presets = {
-    github: `curl -X GET 'https://api.github.com/repos/anomalyco/blood' \\\n  -H 'Accept: application/vnd.github+json' \\\n  -H 'X-GitHub-Api-Version: 2022-11-28'`,
     gitlab: `curl -X POST 'https://gitlab.com/api/graphql' \\\n  -H 'Content-Type: application/json' \\\n  -H 'Authorization: Bearer {{GITLAB_TOKEN}}' \\\n  -d '{"query":"{ project(fullPath: \\"gitlab-org/gitlab\\") { id name starCount } }"}'`,
+    github: `curl -X GET 'https://api.github.com/repos/anomalyco/blood' \\\n  -H 'Accept: application/vnd.github+json' \\\n  -H 'X-GitHub-Api-Version: 2022-11-28'`,
     cloudflare: `curl -X GET 'https://api.cloudflare.com/client/v4/user/tokens/verify' \\\n  -H 'Authorization: Bearer {{CLOUDFLARE_API_TOKEN}}'`,
     vercel: `curl -X GET 'https://api.vercel.com/v2/user' \\\n  -H 'Authorization: Bearer {{VERCEL_TOKEN}}'`
   };
@@ -663,7 +663,7 @@
   function updateConverter() {
     tomlOut.textContent = parseCurlToToml(curlIn.value);
   }
-  curlIn.value = presets.github;
+  curlIn.value = presets.gitlab;
   updateConverter();
   curlIn.addEventListener('input', updateConverter);
 

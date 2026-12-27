@@ -454,3 +454,45 @@ test "coagula_bench rejects invalid GraphQL arguments before sending and documen
         assert http.ClientStubCtrl.request_count() == 0u64
     }
 }
+
+test "mcp coagula_list_collection discovers all valid public_apis with GitLab first" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let src_path = if std.sys.Fs.exists("collections/public_apis.coag.toml") ?? false {
+            "collections/public_apis.coag.toml"
+        } else {
+            "../../collections/public_apis.coag.toml"
+        }
+        let dest = "${dir.path()}/public_apis.coag.toml"
+        std.sys.Fs.write(dest, std.sys.Fs.read(src_path)?)?
+        let policy = coagula.core.EgressPolicy.mcp_default()
+        policy.workspace_roots = [dir.path().clone()]
+        let session = init_test_session()?
+        let rt = Runtime.new(policy, "")
+        let file_json = std.json.encode(dest)
+        let res = agent_call(mut session, mut rt, 60u64, "list_collection", "{\"file\":$file_json,\"env\":\"public\"}")
+        assert !res.0
+        assert http.ClientStubCtrl.request_count() == 0u64
+        let gl_pos = res.1.find("gitlab_project_rest")?
+        let gh_pos = res.1.find("github_blood_repo")?
+        assert gl_pos < gh_pos
+        for name in [
+            "gitlab_public_projects",
+            "gitlab_project_graphql",
+            "salesforce_status_products",
+            "msgraph_openid_config",
+            "slack_api_test",
+            "meraki_status",
+            "pingone_status",
+            "lob_status",
+            "nasa_neo_browse",
+            "datamuse_words",
+            "stripe_balance",
+            "spotify_categories",
+        ] {
+            assert res.1.contains(name)
+        }
+        assert !res.1.contains("needs_vars")
+    }
+}
