@@ -72,7 +72,7 @@ jobs:
       matrix:
         include:
           - target: macos-arm64
-            os: macos-14
+            os: macos-latest
             asset: blood-0.0.23-macos-arm64.tar.gz
             sha256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
             ext: tar.gz
