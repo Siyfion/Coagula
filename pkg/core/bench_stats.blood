@@ -44,6 +44,31 @@ pub struct BenchReport {
     /// Why the first request without a response failed.
     @std.Json(omit_empty)
     pub first_error: str = "",
+    pub graphql_errors: u64 = 0u64,
+    @std.Json(omit_empty)
+    pub first_graphql_error: str = "",
+    @std.Json(omit_empty)
+    pub last_headers: Vec<Header> = [],
+}
+
+priv fn calc_rps_x10(count: u64, wall_ns: u64) -> u64 {
+    if wall_ns == 0u64 || count == 0u64 {
+        return 0u64
+    }
+    ((count.to_f64() * 10000000000.0) / wall_ns.to_f64() + 0.5).to_u64()
+}
+
+/// Computes requests per second rounded to 2 decimal places.
+pub fn calc_req_per_sec(count: u64, wall_ns: u64) -> f64 {
+    if wall_ns == 0u64 || count == 0u64 {
+        return 0.0
+    }
+    let rps = (count.to_f64() * 1000000000.0) / wall_ns.to_f64()
+    if rps >= 1000000000000.0 {
+        return rps
+    }
+    let scaled = (rps * 100.0 + 0.5).to_u64()
+    scaled.to_f64() / 100.0
 }
 
 priv fn percentile_sorted(sorted: [u64], pct: u64) -> u64 {
@@ -106,17 +131,9 @@ pub fn summarize_bench(
     let p99_ns = percentile_sorted(sorted.view_of(), 99u64)
 
     // Never count failed transport attempts in completed req/s throughput.
-    let req_per_sec_x10 = if wall_ns > 0u64 {
-        (succeeded * 10000000000u64) / wall_ns
-    } else {
-        0u64
-    }
+    let req_per_sec_x10 = calc_rps_x10(succeeded, wall_ns)
     let good_count = http_2xx + http_3xx
-    let good_req_per_sec_x10 = if wall_ns > 0u64 {
-        (good_count * 10000000000u64) / wall_ns
-    } else {
-        0u64
-    }
+    let good_req_per_sec_x10 = calc_rps_x10(good_count, wall_ns)
 
     let buckets: Vec<BenchBucket> = []
     let bins: u64 = 8u64
@@ -272,6 +289,13 @@ pub fn render_bench_report(r: BenchReport, use_color: bool) -> str {
         out.push_str(amber)
         out.push_str("(429 rate-limited: ")
         out.push_u64(r.rate_limited_429)
+        out.push_str(")")
+        out.push_str(reset)
+    }
+    if r.graphql_errors > 0u64 {
+        out.push_str(amber)
+        out.push_str(" (graphql errors: ")
+        out.push_u64(r.graphql_errors)
         out.push_str(")")
         out.push_str(reset)
     }

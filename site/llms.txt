@@ -1,4 +1,4 @@
-# Coagula 0.2.0
+# Coagula 0.2.1
 
 > API workbench written entirely in Blood v0.0.23. One native executable provides a CLI, GPU desktop, terminal UI, HTTP and GraphQL tools, load tests, race tests, diffs, workflows, SQLite history and a 13-tool stdio MCP server.
 
@@ -39,7 +39,7 @@ Build with `blood build coagula.main -o coagula`. Run `./coagula mcp --policy co
 5. `coagula_graphql` runs a query or mutation. Pass variables as JSON object text in `variables_json`.
 6. `coagula_graphql_introspect` explores `__schema` or `__type` with optional search.
 7. `coagula_diff` compares two URLs concurrently. `ignore_fields` is an array of volatile field names or paths.
-8. `coagula_bench` reports throughput, status counts and `latency_us` percentiles. Defaults are 100 requests and 10 concurrent workers.
+8. `coagula_bench` reports float `req_per_sec`, status counts, `latency_us` percentiles, and key `last_headers` from the final response. Pass `query` (optional `variables_json`/`operation_name`) for GraphQL POST mode with automatic `graphql_errors` / `first_graphql_error` reporting, or `check_graphql_errors: true` for raw JSON bodies. Defaults are 100 requests and 10 concurrent workers.
 9. `coagula_race` synchronizes a burst of at least two requests and groups outcomes. Defaults are POST and `burst_size: 10`.
 10. `coagula_workflow_run` runs saved or inline steps. Mark extracted credentials `secret: true` to chain them in the engine.
 11. `coagula_history` searches the shared SQLite database.
