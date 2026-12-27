@@ -128,17 +128,56 @@ pub fn render_template(input: str, env: Environment) -> RenderedTemplate {
     }
 }
 
-/// Returns true if a header name typically carries credentials or session tokens.
+/// Returns true if a header name typically carries credentials, signatures, or session tokens.
+@inline
 pub fn is_sensitive_header(name: str) -> bool {
     let b: [u8] = name
-    match b.len() {
-        6u64 => bytes_eq_ascii_lower(b, "cookie")
-        7u64 => bytes_eq_ascii_lower(b, "api-key")
-        9u64 => bytes_eq_ascii_lower(b, "x-api-key")
-        10u64 => bytes_eq_ascii_lower(b, "set-cookie")
-        12u64 => bytes_eq_ascii_lower(b, "x-auth-token")
-        13u64 => bytes_eq_ascii_lower(b, "authorization")
-        19u64 => bytes_eq_ascii_lower(b, "proxy-authorization")
+    let n = b.len()
+    if n < 6u64 {
+        return false
+    }
+    let c1 = b[n - 1u64] | 32u8
+    let c0 = b[n - 2u64] | 32u8
+    if c1 == 110u8 && c0 == 111u8 && n == 13u64 {
+        return bytes_eq_ascii_lower(b, "authorization")
+    }
+    if c1 == 101u8 && c0 == 112u8 {
+        return false
+    }
+    is_sensitive_header_slow(b, c0, c1)
+}
+
+priv fn is_sensitive_header_slow(b: [u8], c0: u8, c1: u8) -> bool {
+    let n = b.len()
+    match c1 {
+        110u8 => {
+            if c0 == 111u8 {
+                return n >= 13u64 && (bytes_eq_ascii_lower(b, "proxy-authorization")
+                    || has_suffix(b, "authorization"))
+            }
+            if c0 == 101u8 {
+                return has_suffix(b, "token") && !has_suffix(b, "pagetoken") && !has_suffix(b, "continuationtoken")
+            }
+            false
+        }
+        101u8 => match c0 {
+            105u8 => bytes_eq_ascii_lower(b, "cookie") || bytes_eq_ascii_lower(b, "set-cookie")
+            116u8 => bytes_eq_ascii_lower(b, "www-authenticate") || bytes_eq_ascii_lower(b, "proxy-authenticate")
+            114u8 => n >= 9u64 && has_suffix(b, "signature")
+            115u8 => n >= 10u64 && has_suffix(b, "passphrase")
+            _ => false
+        }
+        121u8 => c0 == 101u8 && (bytes_eq_ascii_lower(b, "app-key")
+            || has_suffix(b, "apikey")
+            || (n >= 9u64 && has_suffix(b, "accesskey"))
+            || (n >= 9u64 && has_suffix(b, "secretkey"))
+            || (n >= 10u64 && has_suffix(b, "privatekey")))
+        50u8 => bytes_eq_ascii_lower(b, "set-cookie2")
+        116u8 => c0 == 101u8 && has_suffix(b, "secret")
+        100u8 => (c0 == 114u8 && n >= 8u64 && has_suffix(b, "password"))
+            || (c0 == 119u8 && has_suffix(b, "passwd"))
+        108u8 => c0 == 97u8 && n >= 10u64 && has_suffix(b, "credential")
+        115u8 => c0 == 108u8 && n >= 11u64 && has_suffix(b, "credentials")
         _ => false
     }
 }
@@ -344,16 +383,46 @@ pub fn redact_credential_bytes(b: [u8]) -> Option<Vec<u8>> {
     .Some(out.into_vec())
 }
 
-/// Replaces the values of credential-like query parameters in a URL.
+/// Replaces userinfo credentials (`scheme://user:pass@host`) and credential-like query parameters in a URL.
 pub fn redact_url_credentials(url: str) -> str {
     let b: [u8] = url
-    let q = std.bytes.find_byte(b, 0u64, b.len(), 63u8)
-    if q >= b.len() {
+    let n = b.len()
+    if std.bytes.find_byte2(b, 0u64, n, 63u8, 64u8) >= n {
         return url.clone()
     }
-    let stop = std.bytes.find_byte(b, q, b.len(), 35u8)
-    let out = std.bytes.Bytes.with_capacity(b.len())
-    out.push_bytes(b[0..q])
+    let out = std.bytes.Bytes.with_capacity(n + 16u64)
+    let cursor: u64 = 0u64
+    let changed = false
+
+    // Scrub `scheme://userinfo@host` if `@` appears in the authority before `/`, `?`, or `#`.
+    if (try std.text.find(url, "://")) is .Ok(sep) {
+        let auth_start = sep + 3u64
+        let auth_end = auth_start
+        let last_at = n
+        while auth_end < n && b[auth_end] != 47u8 && b[auth_end] != 63u8 && b[auth_end] != 35u8 {
+            if b[auth_end] == 64u8 {
+                last_at = auth_end
+            }
+            auth_end += 1u64
+        }
+        if last_at < auth_end {
+            out.push_bytes(b[0..auth_start])
+            out.push_str("[REDACTED]")
+            cursor = last_at
+            changed = true
+        }
+    }
+
+    let q = std.bytes.find_byte(b, cursor, n, 63u8)
+    if q >= n {
+        if !changed {
+            return url.clone()
+        }
+        out.push_bytes(b[cursor..n])
+        return out.into_str() ?? url.clone()
+    }
+    let stop = std.bytes.find_byte(b, q, n, 35u8)
+    out.push_bytes(b[cursor..q])
     let at = q
     while at < stop {
         // b[at] is the '?' or '&' before this pair.
@@ -362,12 +431,16 @@ pub fn redact_url_credentials(url: str) -> str {
         if eq < end && is_credential_name(b[(at + 1u64)..eq]) {
             out.push_bytes(b[at..(eq + 1u64)])
             out.push_str("[REDACTED]")
+            changed = true
         } else {
             out.push_bytes(b[at..end])
         }
         at = end
     }
-    out.push_bytes(b[stop..b.len()])
+    if !changed {
+        return url.clone()
+    }
+    out.push_bytes(b[stop..n])
     out.into_str() ?? url.clone()
 }
 

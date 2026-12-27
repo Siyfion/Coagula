@@ -85,13 +85,27 @@ priv fn parse_workflows(doc: toml.Value) -> Vec<WorkflowSpec> {
                         method: st.get_str("method") ?? "GET",
                         url: st.get_str("url") ?? "",
                         body: st.get_str("body") ?? "",
-                        assert_status: (st.get_int("assert_status") ?? 0i64).to_u16(),
+                        assert_status: std.num.clamp(st.get_int("assert_status") ?? 0i64, 0i64, 65535i64).to_u16(),
                         assert_path: st.get_str("assert_path") ?? "",
                         assert_contains: st.get_str("assert_contains") ?? "",
-                        max_retries: (st.get_int("max_retries") ?? 0i64).to_u64(),
+                        max_retries: std.num.max(st.get_int("max_retries") ?? 0i64, 0i64).to_u64(),
                     }
                     if st.get_table("headers") is .Some(hdrs) {
                         step.headers = parse_headers_table(hdrs)
+                    }
+                    if st.get_table("disabled_headers") is .Some(hdrs) {
+                        for h in parse_headers_table(hdrs) {
+                            step.headers.push(Header { name: h.name.clone(), value: h.value.clone(), enabled: false })
+                        }
+                    }
+                    if st.get_array("header") is .Some(rows) {
+                        for row in rows {
+                            step.headers.push(Header {
+                                name: row.get_str("name") ?? "",
+                                value: row.get_str("value") ?? "",
+                                enabled: row.get_bool("enabled") ?? true,
+                            })
+                        }
                     }
                     if st.get_table("extract") is .Some(ext_tbl) {
                         if ext_tbl is .Table { entries } {

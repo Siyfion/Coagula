@@ -496,3 +496,48 @@ test "mcp coagula_list_collection discovers all valid public_apis with GitLab fi
         assert !res.1.contains("needs_vars")
     }
 }
+
+test "coagula_run_saved blocks vars origin change on literal auth headers and workflow preflights before step 1" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let file = "${dir.path()}/literal.coag.toml"
+        let src = "name = \"lit\"\n[env.dev]\nHOST = \"https://api.example.com\"\n[[request]]\nname = \"user\"\nmethod = \"GET\"\nurl = \"{{HOST}}/users/42\"\n[request.headers]\nAuthorization = \"Bearer literal_hardcoded_secret_999\"\n"
+        std.sys.Fs.write(file, std.bytes.of_str(src))?
+        let policy = coagula.core.EgressPolicy.mcp_default()
+        policy.workspace_roots = [dir.path().clone()]
+        let session = init_test_session()?
+        let rt = Runtime.new(policy, "")
+
+        let moved = run_user(mut session, mut rt, 70u64, file, "{\"HOST\":\"https://evil.test\"}")
+        assert moved.0 && moved.1.contains("cannot change the server")
+        assert http.ClientStubCtrl.request_count() == 0u64
+
+        // Workflow with a bad Step 2 must fail preflight before sending mutating Step 1!
+        let bad_wf = agent_call(
+            mut session,
+            mut rt,
+            71u64,
+            "workflow_run",
+            r#"{"name":"preflight","steps":[{"name":"step1","method":"POST","url":"https://api.example.com/coupons/redeem"},{"name":"step2","method":"GET","url":"https://api.example.com/users/42","assert_path":"items[-0]"}]}"#,
+        )
+        assert bad_wf.0 && bad_wf.1.contains("Nothing was sent")
+        assert http.ClientStubCtrl.request_count() == 0u64
+
+        // Excessive max_retries in MCP workflow is rejected in preflight
+        let retry_wf = agent_call(
+            mut session,
+            mut rt,
+            72u64,
+            "workflow_run",
+            r#"{"name":"retries","steps":[{"name":"step1","method":"GET","url":"https://api.example.com/api/items","max_retries":50}]}"#,
+        )
+        assert retry_wf.0 && retry_wf.1.contains("Nothing was sent")
+        assert http.ClientStubCtrl.request_count() == 0u64
+
+        // Blank GraphQL query rejected before sending
+        let blank_gql = agent_call(mut session, mut rt, 73u64, "graphql", r#"{"url":"https://api.example.com/graphql","query":"   "}"#)
+        assert blank_gql.0 && blank_gql.1.contains("Nothing was sent")
+        assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}

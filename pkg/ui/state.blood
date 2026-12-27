@@ -585,7 +585,22 @@ priv fn percent_decode(text: str) -> str {
     out.to_str() ?? text.clone()
 }
 
-/// Escapes what would end or split a parameter. `{{VAR}}` stays readable so it can still be filled in.
+priv fn has_closing_braces(b: [u8], from: u64) -> bool {
+    let i = from
+    while i + 1u64 < b.len() {
+        let p = std.bytes.find_byte(b, i, b.len() - 1u64, 125u8)
+        if p + 1u64 >= b.len() {
+            return false
+        }
+        if b[p + 1u64] == 125u8 {
+            return true
+        }
+        i = p + 1u64
+    }
+    false
+}
+
+/// Escapes what would end or split a parameter. Complete `{{VAR}}` stays readable so it can still be filled in.
 priv fn percent_encode(text: str) -> str {
     let digits: [u8] = "0123456789ABCDEF"
     let b: [u8] = text
@@ -594,7 +609,7 @@ priv fn percent_encode(text: str) -> str {
     for i in 0..b.len() {
         let c = b[i]
         let next = if i + 1u64 < b.len() { b[i + 1u64] } else { 0u8 }
-        if c == 123u8 && next == 123u8 {
+        if !in_var && c == 123u8 && next == 123u8 && has_closing_braces(b, i + 2u64) {
             in_var = true
         }
         let escape = c <= 32u8 || c >= 127u8 || c == 34u8 || c == 35u8 || c == 37u8 || c == 38u8 || c == 60u8 || c == 61u8 || c == 62u8
@@ -645,7 +660,12 @@ priv fn set_query_param(url: str, at: u64, kv: Option<(str, str)>) -> str {
 // cURL
 
 priv fn is_curl(text: str) -> bool {
-    text.trim_start().starts_with("curl ")
+    let t = text.trim_start()
+    t.starts_with("curl ")
+        || t.starts_with("curl\t")
+        || t.starts_with("curl\n")
+        || t.starts_with("curl\r")
+        || t.starts_with("curl.exe ")
 }
 
 /// Drops the `\` at the end of continued lines, which a single-line field turns into `\ `.
@@ -791,6 +811,11 @@ priv fn apply_graphql(mut s: DesktopState) {
         return
     }
     let body = try { coagula.core.build_graphql_body(s.slots[i].gql_query, s.slots[i].gql_vars, operation)? } catch {
+        coagula.core.GraphQlError.EmptyQuery => {
+            s.slots[i].gql_error = "Enter a GraphQL query"
+            refresh_dirty(mut s, true)
+            return
+        }
         coagula.core.GraphQlError.InvalidVariables { .. } => {
             s.slots[i].gql_error = "Variables must be a JSON object"
             refresh_dirty(mut s, true)

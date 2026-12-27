@@ -10,28 +10,50 @@ priv fn unquote_json_scalar(raw: str) -> str {
     raw.clone()
 }
 
-/// Limits the secrets of `env` to the servers that `collection` already talks to, for steps the
-/// caller wrote itself. Without this, an inline step could send a saved secret anywhere. An
-/// explicit `[secrets]` rule in the policy wins.
-pub fn restrict_secrets_to_collection(
-    policy: coagula.core.EgressPolicy,
+/// Returns every unique valid host referenced by `collection.requests` under `env`.
+pub fn collection_hosts(
     collection: coagula.core.Collection,
     env: coagula.core.Environment,
-) -> coagula.core.EgressPolicy {
+) -> Vec<str> {
     let hosts: Vec<str> = []
     for r in collection.requests {
         let ready = r.clone()
         ready.url = coagula.core.join_base_url(collection.base_url, r.url)
         let resolved = coagula.core.resolve_request(ready, env)
-        // A request whose URL has no host cannot be sent, so it adds no server to trust.
-        let host = try { coagula.core.extract_url_host(resolved.spec.url)? } catch {
-            coagula.core.PolicyError.InvalidUrl { .. } => continue
-            // Any other refusal names no server either; keeping its text trusts nothing.
-            e => e.describe()
+        let host = match try coagula.core.extract_url_host(resolved.spec.url) {
+            .Ok(h) => h
+            .Err(_) => continue
         }
         if !hosts.contains(host) {
             hosts.push(host)
         }
+    }
+    hosts
+}
+
+/// Limits each unruled secret of `env` ONLY to the servers of saved requests in `collection` that
+/// actually reference that secret, for inline steps the caller wrote itself. Without this, an
+/// inline step could send a saved secret to an unrelated host in the same collection or elsewhere.
+/// An explicit `[secrets]` rule in the policy wins.
+pub fn restrict_secrets_to_collection(
+    policy: coagula.core.EgressPolicy,
+    collection: coagula.core.Collection,
+    env: coagula.core.Environment,
+) -> coagula.core.EgressPolicy {
+    let req_hosts: Vec<(Vec<str>, str)> = []
+    let all_hosts: Vec<str> = []
+    for r in collection.requests {
+        let ready = r.clone()
+        ready.url = coagula.core.join_base_url(collection.base_url, r.url)
+        let resolved = coagula.core.resolve_request(ready, env)
+        let host = match try coagula.core.extract_url_host(resolved.spec.url) {
+            .Ok(h) => h
+            .Err(_) => continue
+        }
+        if !all_hosts.contains(host) {
+            all_hosts.push(host.clone())
+        }
+        req_hosts.push((resolved.used_vars, host))
     }
     let out = policy.clone()
     for v in env.vars {
@@ -50,10 +72,87 @@ pub fn restrict_secrets_to_collection(
             false
         }
         if !ruled {
-            out.secret_rules.push(coagula.core.SecretRule { env_var: v.key.clone(), allowed_hosts: hosts.clone() })
+            let allowed: Vec<str> = []
+            for entry in req_hosts {
+                if (entry.0.contains(v.key) || entry.0.contains(os_name)) && !allowed.contains(entry.1) {
+                    allowed.push(entry.1.clone())
+                }
+            }
+            // In a single-host collection, an unreferenced env secret belongs to that one host;
+            // in a multi-host collection, an unreferenced secret is denied everywhere.
+            if allowed.len() == 0u64 && all_hosts.len() == 1u64 {
+                allowed.push(all_hosts[0].clone())
+            }
+            out.secret_rules.push(coagula.core.SecretRule { env_var: v.key.clone(), allowed_hosts: allowed.clone() })
+            if os_name != v.key {
+                out.secret_rules.push(coagula.core.SecretRule { env_var: os_name, allowed_hosts: allowed })
+            }
         }
     }
     out
+}
+
+/// Validates every step of a workflow before Step 1 is sent: saved request existence, HTTP method,
+/// JSON path syntax for `assert_path` and `extract`, `max_retries` ceiling, and static URL policy.
+pub fn preflight_workflow(
+    workflow: coagula.core.WorkflowSpec,
+    collection: Option<coagula.core.Collection>,
+    env: coagula.core.Environment,
+    policy: coagula.core.EgressPolicy,
+    max_retries_cap: u64 = 0u64,
+) -> Option<str> {
+    for i in 0..workflow.steps.len() {
+        let step = workflow.steps[i]
+        let label = if step.name.len() > 0u64 { step.name.clone() } else { "step ${i + 1u64}" }
+        let spec = match step_spec(step, collection) {
+            .Ok(s) => s
+            .Err(msg) => return .Some("Step '$label': $msg Nothing was sent.")
+        }
+        if spec.url.trim().len() == 0u64 {
+            return .Some("Step '$label': missing URL. Nothing was sent.")
+        }
+        if max_retries_cap > 0u64 && step.max_retries > max_retries_cap {
+            return .Some("Step '$label': max_retries=${step.max_retries} exceeds limit of $max_retries_cap. Nothing was sent.")
+        }
+        if step.assert_path.len() > 0u64 {
+            let path_err: Option<str> = try {
+                coagula.core.check_json_path(step.assert_path)?
+                .None
+            } catch {
+                e => .Some("Step '$label' assert_path: ${e.describe()} Nothing was sent.")
+            }
+            if path_err is .Some(msg) {
+                return .Some(msg)
+            }
+        }
+        for ext in step.extract {
+            if ext.var_name.trim().len() == 0u64 {
+                return .Some("Step '$label': extract var_name must not be empty. Nothing was sent.")
+            }
+            let ext_err: Option<str> = try {
+                coagula.core.check_json_path(ext.json_path)?
+                .None
+            } catch {
+                e => .Some("Step '$label' extract '${ext.var_name}': ${e.describe()} Nothing was sent.")
+            }
+            if ext_err is .Some(msg) {
+                return .Some(msg)
+            }
+        }
+        let resolved = coagula.core.resolve_request(spec, env)
+        if !resolved.spec.url.contains("{{") {
+            let pol_err: Option<str> = try {
+                coagula.core.check_policy_request(policy, resolved.spec, resolved.used_vars.view_of())?
+                .None
+            } catch {
+                e => .Some("Step '$label': ${e.describe()} Nothing was sent.")
+            }
+            if pol_err is .Some(msg) {
+                return .Some(msg)
+            }
+        }
+    }
+    .None
 }
 
 priv fn step_spec(
@@ -128,9 +227,11 @@ pub fn run_workflow(
     collection: Option<coagula.core.Collection>,
     base_env: coagula.core.Environment,
     policy: coagula.core.EgressPolicy,
+    restrict_extracted_hosts: Vec<str> = [],
 ) -> coagula.core.WorkflowReport needs { http.Client, std.sys.Clock } {
     let t_start = std.perf.now_ns()
     let env = base_env.clone()
+    let active_policy = policy.clone()
     let results: Vec<coagula.core.WorkflowStepResult> = []
     let passed_steps: u64 = 0u64
 
@@ -163,7 +264,7 @@ pub fn run_workflow(
             }
             result.attempts += 1u64
             let outcome_res: Result<ExecutionOutcome, Error> = try {
-                Result.Ok(execute_with_env_and_policy(spec, env, policy)?)
+                Result.Ok(execute_with_env_and_policy(spec, env, active_policy)?)
             } catch {
                 e => Result.Err(e)
             }
@@ -211,6 +312,25 @@ pub fn run_workflow(
                 result.passed = true
                 result.extracted_vars = extracted
                 env = next_env
+                if restrict_extracted_hosts.len() > 0u64 {
+                    for ext in step.extract {
+                        if ext.secret {
+                            let has_rule = for rule in active_policy.secret_rules {
+                                if rule.env_var == ext.var_name {
+                                    break true
+                                }
+                            } else {
+                                false
+                            }
+                            if !has_rule {
+                                active_policy.secret_rules.push(coagula.core.SecretRule {
+                                    env_var: ext.var_name.clone(),
+                                    allowed_hosts: restrict_extracted_hosts.clone(),
+                                })
+                            }
+                        }
+                    }
+                }
                 break
             }
         }

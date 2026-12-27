@@ -79,7 +79,7 @@ pub fn run_race(
                 let resp = http.Client.execute(req)?
                 let t1 = std.perf.now_ns()
                 let raw_text = std.text.from_utf8_slice(resp.body.view_of()) ?? "<binary>"
-                let safe_text = coagula.core.redact_secrets(raw_text, implicit_secrets.view_of())
+                let safe_text = coagula.core.redact_credential_fields(coagula.core.redact_secrets(raw_text, implicit_secrets.view_of()))
                 let norm = coagula.core.normalize_json_for_diff(safe_text, ignore_fields)
                 RaceSample {
                     ok: true,
@@ -161,7 +161,7 @@ pub fn run_race(
 
     let suspicious = success_2xx_count > 1u64 && spec.method != .Get && spec.method != .Head && spec.method != .Options
     RaceReport {
-        url: spec.url.clone(),
+        url: coagula.core.redact_url_credentials(coagula.core.redact_secrets(spec.url, implicit_secrets.view_of())),
         method: spec.method.as_str(),
         burst_size: n,
         wall_ns,

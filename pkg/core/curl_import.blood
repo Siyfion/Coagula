@@ -19,12 +19,33 @@ pub fn CurlParseError.describe(e: CurlParseError) -> str {
     }
 }
 
-/// Splits `-XPOST`, `-H'A: b'` and `-sSL` into one flag per token, each value on its own.
+/// Splits `-XPOST`, `-H'A: b'`, `-sSL`, and `--header=A: b` into one flag per token, each value on its own.
 priv fn split_short_flags(tokens: [str]) -> Vec<str> {
     let out: Vec<str> = []
     let value_next = false
+    let after_dd = false
     for t in tokens {
+        if after_dd {
+            out.push(t.clone())
+            continue
+        }
+        if !value_next && t == "--" {
+            after_dd = true
+            out.push(t.clone())
+            continue
+        }
         let b: [u8] = t
+        if !value_next && b.len() > 2u64 && b[0] == 45u8 && b[1] == 45u8 {
+            let eq = std.bytes.find_byte(b, 2u64, b.len(), 61u8)
+            if eq < b.len() {
+                let name = std.text.from_utf8_slice(b[0..eq]) ?? ""
+                if takes_value(name) {
+                    out.push(name)
+                    out.push(std.text.from_utf8_slice(b[(eq + 1u64)..b.len()]) ?? "")
+                    continue
+                }
+            }
+        }
         if value_next || b.len() <= 2u64 || b[0] != 45u8 || b[1] == 45u8 {
             value_next = !value_next && takes_value(t)
             out.push(t.clone())
@@ -70,6 +91,18 @@ priv fn is_harmless(flag: str) -> bool {
     }
 }
 
+priv fn hex_nibble(c: u8) -> Option<u8> {
+    if c >= 48u8 && c <= 57u8 {
+        .Some(c - 48u8)
+    } else if c >= 65u8 && c <= 70u8 {
+        .Some(c - 55u8)
+    } else if c >= 97u8 && c <= 102u8 {
+        .Some(c - 87u8)
+    } else {
+        .None
+    }
+}
+
 priv fn tokenize_shell(cmd: str) -> Vec<str> fails { CurlParseError } {
     let b: [u8] = cmd
     let n = b.len()
@@ -96,6 +129,55 @@ priv fn tokenize_shell(cmd: str) -> Vec<str> fails { CurlParseError } {
                 has_tok = false
             }
             i += 1u64
+            continue
+        }
+        // Bash ANSI-C quoted string $'...' (emitted by browser DevTools Copy as cURL)
+        if ch == 36u8 && i + 1u64 < n && b[i + 1u64] == 39u8 {
+            has_tok = true
+            i += 2u64
+            let closed = false
+            while i < n {
+                if b[i] == 39u8 {
+                    closed = true
+                    i += 1u64
+                    break
+                }
+                if b[i] == 92u8 && i + 1u64 < n {
+                    let esc = b[i + 1u64]
+                    if esc == 110u8 {
+                        cur.push_byte(10u8)
+                        i += 2u64
+                    } else if esc == 114u8 {
+                        cur.push_byte(13u8)
+                        i += 2u64
+                    } else if esc == 116u8 {
+                        cur.push_byte(9u8)
+                        i += 2u64
+                    } else if esc == 48u8 {
+                        cur.push_byte(0u8)
+                        i += 2u64
+                    } else if esc == 120u8 && i + 3u64 < n {
+                        if hex_nibble(b[i + 2u64]) is .Some(hi) {
+                            if hex_nibble(b[i + 3u64]) is .Some(lo) {
+                                cur.push_byte(hi * 16u8 + lo)
+                                i += 4u64
+                                continue
+                            }
+                        }
+                        cur.push_byte(esc)
+                        i += 2u64
+                    } else {
+                        cur.push_byte(esc)
+                        i += 2u64
+                    }
+                    continue
+                }
+                cur.push_byte(b[i])
+                i += 1u64
+            }
+            if !closed {
+                fail .UnterminatedQuote
+            }
             continue
         }
         // Single-quoted string
@@ -185,6 +267,7 @@ pub fn parse_curl(cmd: str) -> RequestSpec fails { CurlParseError } {
     let req = RequestSpec {}
     let method_explicit = false
     let data_in_query = false
+    let after_dd = false
     let body_buf = std.bytes.Bytes.new()
     let i: u64 = 0u64
 
@@ -195,6 +278,17 @@ pub fn parse_curl(cmd: str) -> RequestSpec fails { CurlParseError } {
     while i < tokens.len() {
         let flag = tokens[i]
         i += 1u64
+        if after_dd {
+            if req.url.len() > 0u64 {
+                fail .Unsupported { what: flag.clone() }
+            }
+            req.url = flag.clone()
+            continue
+        }
+        if flag == "--" {
+            after_dd = true
+            continue
+        }
         let value = ""
         if takes_value(flag) {
             if i >= tokens.len() {
@@ -243,8 +337,11 @@ pub fn parse_curl(cmd: str) -> RequestSpec fails { CurlParseError } {
             }
             "-u" | "--user" => req.add_header("Authorization", "Basic ${basic_credentials(value)}")
             "-m" | "--max-time" => {
-                let secs = std.num.parse_u64(value) ?? fail .Unsupported { what: "$flag $value" }
-                req.timeout_ms = secs * 1000u64
+                let secs = std.num.parse_f64(value) ?? fail .Unsupported { what: "$flag $value" }
+                if !(secs > 0.0) || secs > 86400.0 {
+                    fail .Unsupported { what: "$flag $value" }
+                }
+                req.timeout_ms = (secs * 1000.0 + 0.5).to_u64()
             }
             "-G" | "--get" => data_in_query = true
             "-L" | "--location" => req.follow_redirects = true

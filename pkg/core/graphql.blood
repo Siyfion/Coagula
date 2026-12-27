@@ -2,7 +2,15 @@ namespace coagula.core
 
 @derive(Eq, Show)
 pub enum GraphQlError {
+    EmptyQuery,
     InvalidVariables { message: str },
+}
+
+pub fn GraphQlError.describe(e: GraphQlError) -> str {
+    match e {
+        .EmptyQuery => "GraphQL query must not be empty"
+        .InvalidVariables { message } => "invalid GraphQL variables: $message"
+    }
 }
 
 @derive(std.Json)
@@ -11,8 +19,11 @@ priv struct GraphQlEnvelope {
 }
 
 /// Builds a properly JSON-escaped GraphQL HTTP POST body (`{"query":"...","variables":...,"operationName":...}`).
-/// Validates `variables_json` before constructing the payload.
+/// Validates `query` and `variables_json` before constructing the payload.
 pub fn build_graphql_body(query: str, variables_json: str = "", operation_name: str = "") -> str fails { GraphQlError } {
+    if query.trim().len() == 0u64 {
+        fail .EmptyQuery
+    }
     let vars = variables_json.trim()
     let op = operation_name.trim()
     if vars.len() == 0u64 && op.len() == 0u64 {
@@ -64,6 +75,21 @@ pub fn build_graphql_request(spec: GraphQlSpec) -> RequestSpec fails { GraphQlEr
     req.add_header("Accept", "application/json")
     req.body = build_graphql_body(spec.query, spec.variables_json, spec.operation_name)?
     req
+}
+
+/// Merges caller-supplied headers into a GraphQL `RequestSpec`, replacing default
+/// `Content-Type` / `Accept` headers instead of sending duplicates.
+pub fn merge_graphql_headers(mut spec: RequestSpec, extra: [Header]) {
+    for h in extra {
+        if h.enabled && (ascii_eq_ignore_case(h.name, "content-type") || ascii_eq_ignore_case(h.name, "accept")) {
+            for eh in mut spec.headers {
+                if ascii_eq_ignore_case(eh.name, h.name) {
+                    eh.enabled = false
+                }
+            }
+        }
+        spec.headers.push(h.clone())
+    }
 }
 
 /// Checks if a GraphQL HTTP 200 JSON payload contains a non-empty top-level `"errors"` array

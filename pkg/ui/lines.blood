@@ -25,16 +25,45 @@ pub struct DiffLine {
     pub kind: DiffKind,
 }
 
+/// Finds the byte index right after `":` for a JSON/shape object key on `bytes[start..end]`,
+/// returning `start` when the line is not an object key (avoiding `\":` inside string array items).
+priv fn json_key_split(bytes: [u8], start: u64, end: u64) -> u64 {
+    let i = start
+    while i < end && (bytes[i] == 32u8 || bytes[i] == 9u8) {
+        i += 1u64
+    }
+    if i >= end || bytes[i] != 34u8 {
+        return start
+    }
+    i += 1u64
+    while i < end {
+        if bytes[i] == 92u8 {
+            i += 2u64
+        } else if bytes[i] == 34u8 {
+            let after = i + 1u64
+            // Shape optional keys have `"?":` / `"key"?:`
+            if after < end && bytes[after] == 63u8 {
+                after += 1u64
+            }
+            if after < end && bytes[after] == 58u8 {
+                return after + 1u64
+            }
+            return start
+        } else {
+            i += 1u64
+        }
+    }
+    start
+}
+
 pub fn code_lines(text: str) -> Vec<CodeLine> {
-    let out: Vec<CodeLine> = []
     let bytes: [u8] = text
+    let out: Vec<CodeLine> = Vec.with_capacity<CodeLine>(bytes.len() / 32u64 + 8u64)
     let at = 0u64
     while at < bytes.len() {
         let start = at
         let end = std.bytes.next_line(bytes, mut at)
-        let split = try { start + text[start..end].find("\":")? + 2u64 } catch {
-            std.NotFound { .. } => start
-        }
+        let split = json_key_split(bytes, start, end)
         out.push(CodeLine { start, split, end, val_color: json_value_color(text[split..end]) })
     }
     out

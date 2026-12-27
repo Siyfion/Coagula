@@ -325,3 +325,25 @@ test "finalize_bench sums graphql_errors and picks latest batch headers" {
     assert r.last_headers[0].value == "42"
     assert r.last_headers[1].value == "[REDACTED]"
 }
+
+test "bench and race reports scrub URL credentials and response credential fields" {
+    provide { std.tasks.PoolTasks, http.Client.Stub(stub_config()) } {
+        let b_req = coagula.core.RequestSpec.new(.Get, "http://local/v1/status?api_key=bench_secret_123")
+        let b_rep = run_bench(b_req, 2u64, 1u64)
+        assert !b_rep.url.contains("bench_secret_123")
+        assert b_rep.url.contains("[REDACTED]")
+
+        let r_req = coagula.core.RequestSpec.new(.Get, "http://local/echo-auth?api_key=race_secret_456")
+        r_req.add_header("Authorization", "Bearer tok_secret_xyz_long_12345")
+        let r_rep = run_race(r_req, 2u64, [])
+        assert !r_rep.url.contains("race_secret_456")
+        assert r_rep.url.contains("[REDACTED]")
+        assert r_rep.classes.len() == 1u64
+        assert !r_rep.classes[0].sample_body.contains("tok_secret_xyz")
+    }
+}
+
+test "wire_must_close ignores Connection-* custom headers" {
+    assert !wire_must_close("Connection-Id: close-123\r\nContent-Length: 2\r\n", 1u8)
+    assert wire_must_close("Connection: close\r\nContent-Length: 2\r\n", 1u8)
+}

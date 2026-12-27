@@ -241,11 +241,17 @@ priv fn wire_open(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget, idx
             } else {
                 // Split what is left of the connect budget so one dead address cannot spend it all.
                 let now = std.perf.now_ns()
-                let due = s.conns[idx].t0_ns + t.connect_ns
-                let left = if t.connect_ns == 0u64 || due <= now { t.connect_ns } else {
-                    (now - s.conns[idx].t0_ns) + (due - now) / (t.addrs.len() - at)
+                if t.connect_ns > 0u64 {
+                    let due = s.conns[idx].t0_ns + t.connect_ns
+                    if due <= now {
+                        wire_lose(mut s, mut poll, idx, "timed out")
+                        return
+                    }
+                    let left = (now - s.conns[idx].t0_ns) + (due - now) / (t.addrs.len() - at)
+                    wire_arm(mut s, idx, left)
+                } else {
+                    wire_arm(mut s, idx, 0u64)
                 }
-                wire_arm(mut s, idx, left)
             }
             return
         }
@@ -309,8 +315,8 @@ priv fn wire_must_close(lines: [u8], minor: u8) -> bool {
     let at: u64 = 0u64
     while at < lines.len() {
         let nl = std.bytes.find_byte(lines, at, lines.len(), 10u8)
-        // "connection" is 10 bytes, so the colon position rejects nearly every line in one compare.
-        if nl > at + 10u64 && (lines[at] | 32u8) == 99u8 && std.bytes.eq_ignore_ascii_case(lines, at, at + 10u64, "connection") {
+        // "connection:" is 11 bytes, so the colon position rejects nearly every line in one compare.
+        if nl > at + 10u64 && lines[at + 10u64] == 58u8 && (lines[at] | 32u8) == 99u8 && std.bytes.eq_ignore_ascii_case(lines, at, at + 10u64, "connection") {
             let line = std.text.from_utf8_slice(lines[at..nl]) ?? ""
             if coagula.core.ascii_contains_ignore_case(line, "close") || coagula.core.ascii_contains_ignore_case(line, "upgrade") {
                 return true
@@ -482,6 +488,9 @@ priv fn wire_on_event(mut s: WireShard, mut poll: std.sys.Poller, t: WireTarget,
             if ev.readable || ev.hangup || ev.error {
                 // An early answer or a dead peer; the read path tells the two apart.
                 wire_read_head(mut s, mut poll, t, idx)
+                if s.conns[idx].phase == .Sending && ev.writable {
+                    wire_drive_send(mut s, mut poll, t, idx)
+                }
             } else {
                 wire_drive_send(mut s, mut poll, t, idx)
             }
@@ -583,7 +592,7 @@ priv fn run_wire_shard(
                     exhausted = true
                     break
                 }
-                end = std.num.min(cur + claim, n)
+                end = if n - cur < claim { n } else { cur + claim }
             }
             cur += 1u64
             let idx = idle[idle.len() - 1u64]

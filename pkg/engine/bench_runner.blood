@@ -153,8 +153,9 @@ priv fn finalize_bench(
         scrubbed_headers.push(coagula.core.Header { name: h.name.clone(), value: val, enabled: h.enabled })
     }
     let failed = n - successes
+    let safe_url = coagula.core.redact_url_credentials(coagula.core.redact_secrets(spec.url, sv))
     let report = coagula.core.summarize_bench(
-        spec.url,
+        safe_url,
         spec.method.as_str(),
         conc_raw,
         wall_ns,
@@ -340,8 +341,7 @@ priv fn run_reactor_shard(
                         break
                     }
                     batch_cur = claimed
-                    let end = claimed + batch_size
-                    batch_end = if end > n { n } else { end }
+                    batch_end = if n - claimed < batch_size { n } else { claimed + batch_size }
                 }
                 batch_cur += 1u64
                 let prep_res: Result<http.PreparedOpen, http.ClientError> = try {

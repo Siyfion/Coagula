@@ -481,3 +481,24 @@ test "cURL is generated on demand and tracks edits and selection" {
         assert s.curl.contains("/v2/users")
     }
 }
+
+test "unclosed template in query param does not split params, curl.exe pastes, and code_lines skips array string colons" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        let s = DesktopState.from_collection(sample())
+        let cmds = ui.Cmds<DesktopMsg>.new()
+        on_desktop(mut s, .UpdateParamKey { text: "q" }, mut cmds)
+        on_desktop(mut s, .UpdateParamVal { text: "{{open&tail#frag" }, mut cmds)
+        on_desktop(mut s, .AddParam, mut cmds)
+        assert s.params.len() == 1u64
+        assert s.params[0].1 == "{{open&tail#frag"
+
+        on_desktop(mut s, .UpdateUrl { text: "curl.exe https://api.example.com/v1/items" }, mut cmds)
+        assert selected(s).url == "https://api.example.com/v1/items"
+
+        let arr_json = "[\n  \"a\\\":b\",\n  \"plain\"\n]"
+        let lines = code_lines(arr_json)
+        assert lines.len() == 4u64
+        // Array string element with escaped `\":` must NOT be split as an object key
+        assert lines[1].split == lines[1].start
+    }
+}

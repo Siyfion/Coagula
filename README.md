@@ -1,6 +1,6 @@
 # COAGULA
 
-**Coagula 0.2.1** is a native API workbench for people and coding agents. Use the same Git-friendly `.coag.toml` collections from a GPU desktop, terminal, CLI or 13-tool MCP server. One executable includes HTTP, GraphQL, load tests, concurrent races, structural diffs, workflows and SQLite history. The application is written entirely in [Blood](https://blood-lang.org/).
+**Coagula 0.2.2** is a native API workbench for people and coding agents. Use the same Git-friendly `.coag.toml` collections from a GPU desktop, terminal, CLI or 13-tool MCP server. One executable includes HTTP, GraphQL, load tests, concurrent races, structural diffs, workflows and SQLite history. The application is written entirely in [Blood](https://blood-lang.org/).
 
 [Website](https://coagula.dev/) · [Launch Film](https://coagula.dev/#film) ([Bloodshot source](video/coagula_launch.blood)) · [Agent guide](https://coagula.dev/llms.txt) · [Benchmarks](#benchmarks)
 
@@ -24,7 +24,7 @@ The macOS build uses Metal. On Windows, build with `-o coagula.exe` and use `.\c
 
 ### Releases
 
-Releases are versioned from `pkg/core/lib.blood` (`VERSION`) and tagged as `vX.Y.Z`. Pushing a matching tag (for example, `git tag -a v0.2.1 -m "Coagula v0.2.1" && git push origin v0.2.1`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which verifies the tag matches `VERSION`, runs `blood check`, `blood lint`, and `blood test`, builds macOS arm64 and Windows x86-64 release archives with `SHA256SUMS.txt`, and publishes a GitHub Release with auto-generated notes from [`.github/release.yml`](.github/release.yml).
+Releases are versioned from `pkg/core/lib.blood` (`VERSION`) and tagged as `vX.Y.Z`. Pushing a matching tag (for example, `git tag -a v0.2.2 -m "Coagula v0.2.2" && git push origin v0.2.2`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which verifies the tag matches `VERSION`, runs `blood check`, `blood lint`, and `blood test`, builds macOS arm64 and Windows x86-64 release archives with `SHA256SUMS.txt`, and publishes a GitHub Release with auto-generated notes from [`.github/release.yml`](.github/release.yml).
 
 ## Desktop and terminal
 
