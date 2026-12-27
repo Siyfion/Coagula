@@ -7,7 +7,81 @@ allow_private_ips = false
 # Always block AWS/GCP/Azure instance metadata endpoints (169.254.169.254, etc.)
 block_cloud_metadata = true
 # Optional strict host allowlist (empty = allow all public hosts not in denied_hosts)
-allowed_hosts = ["api.github.com", "*.gitlab.com", "api.cloudflare.com", "api.vercel.com", "httpbin.org"]
+allowed_hosts = [
+  "*.gitlab.com",
+  "api.github.com",
+  "api.cloudflare.com",
+  "www.cloudflarestatus.com",
+  "api.vercel.com",
+  "www.vercel-status.com",
+  "httpbin.org",
+  "*.salesforce.com",
+  "graph.microsoft.com",
+  "login.microsoftonline.com",
+  "slack.com",
+  "slack-status.com",
+  "api-m.sandbox.paypal.com",
+  "api-m.paypal.com",
+  "*.zohoapis.com",
+  "api.meraki.com",
+  "status.meraki.net",
+  "api.pipedrive.com",
+  "api2.amplitude.com",
+  "api.amplitude.com",
+  "amplitude.statuspage.io",
+  "api.test.hotelbeds.com",
+  "api.hotelbeds.com",
+  "api.pingone.com",
+  "status.pingidentity.com",
+  "api.lob.com",
+  "status.lob.com",
+  "api.nasa.gov",
+  "uselessfacts.jsph.pl",
+  "api.giphy.com",
+  "api.openweathermap.org",
+  "api-ssl.bitly.com",
+  "api.sunrise-sunset.org",
+  "api.open-notify.org",
+  "www.googleapis.com",
+  "api.datamuse.com",
+  "rubygems.org",
+  "deckofcardsapi.com",
+  "en.wikipedia.org",
+  "api.zippopotam.us",
+  "api.restcountries.com",
+  "picsum.photos",
+  "index.commoncrawl.org",
+  "api.census.gov",
+  "api.dailymotion.com",
+  "api.nal.usda.gov",
+  "api.data.gov",
+  "api.steampowered.com",
+  "api.cloudconvert.com",
+  "api.stripe.com",
+  "api.twilio.com",
+  "api.sendgrid.com",
+  "*.api.mailchimp.com",
+  "api.spotify.com",
+  "api.themoviedb.org",
+  "api.yelp.com",
+  "api.vimeo.com",
+  "api.nytimes.com",
+  "api.x.com",
+  "oauth.reddit.com",
+  "api.ebay.com",
+  "kgsearch.googleapis.com",
+  "api.spoonacular.com",
+  "api.wolframalpha.com",
+  "api.flickr.com",
+  "api.tumblr.com",
+  "api.predicthq.com",
+  "api4.thetvdb.com",
+  "secure.geonames.org",
+  "api.soundcloud.com",
+  "api.infermedica.com",
+  "api.surveymonkey.com",
+  "api.musixmatch.com",
+]
 denied_hosts = []
 # Optional allowed HTTP methods (empty = all standard HTTP methods)
 allowed_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
@@ -20,7 +94,51 @@ max_concurrency = 32
 
 [secrets]
 # Bind OS environment secrets to specific hosts to prevent prompt-injection exfiltration
-GITHUB_TOKEN = ["api.github.com", "*.github.com"]
 GITLAB_TOKEN = ["gitlab.com", "*.gitlab.com"]
+GITHUB_TOKEN = ["api.github.com", "*.github.com"]
 CLOUDFLARE_API_TOKEN = ["api.cloudflare.com"]
 VERCEL_TOKEN = ["api.vercel.com"]
+SALESFORCE_TOKEN = ["*.salesforce.com"]
+MSGRAPH_TOKEN = ["graph.microsoft.com"]
+SLACK_TOKEN = ["slack.com"]
+PAYPAL_BASIC_AUTH = ["api-m.sandbox.paypal.com", "api-m.paypal.com"]
+PAYPAL_TOKEN = ["api-m.sandbox.paypal.com", "api-m.paypal.com"]
+ZOHO_CRM_TOKEN = ["*.zohoapis.com"]
+MERAKI_API_KEY = ["api.meraki.com"]
+PIPEDRIVE_API_TOKEN = ["api.pipedrive.com"]
+AMPLITUDE_API_KEY = ["api2.amplitude.com", "api.amplitude.com"]
+HOTELBEDS_API_KEY = ["api.test.hotelbeds.com", "api.hotelbeds.com"]
+HOTELBEDS_SIGNATURE = ["api.test.hotelbeds.com", "api.hotelbeds.com"]
+PINGONE_TOKEN = ["api.pingone.com"]
+LOB_BASIC_AUTH = ["api.lob.com"]
+GIPHY_API_KEY = ["api.giphy.com"]
+OPENWEATHER_API_KEY = ["api.openweathermap.org"]
+BITLY_TOKEN = ["api-ssl.bitly.com"]
+GOOGLE_FONTS_API_KEY = ["www.googleapis.com"]
+STRIPE_API_KEY = ["api.stripe.com"]
+TWILIO_BASIC_AUTH = ["api.twilio.com"]
+SENDGRID_API_KEY = ["api.sendgrid.com"]
+MAILCHIMP_API_KEY = ["*.api.mailchimp.com"]
+SPOTIFY_TOKEN = ["api.spotify.com"]
+TMDB_TOKEN = ["api.themoviedb.org"]
+YELP_API_KEY = ["api.yelp.com"]
+VIMEO_TOKEN = ["api.vimeo.com"]
+NYT_API_KEY = ["api.nytimes.com"]
+X_BEARER_TOKEN = ["api.x.com"]
+REDDIT_TOKEN = ["oauth.reddit.com"]
+EBAY_TOKEN = ["api.ebay.com"]
+GOOGLE_API_KEY = ["www.googleapis.com", "kgsearch.googleapis.com"]
+SPOONACULAR_API_KEY = ["api.spoonacular.com"]
+WOLFRAM_APP_ID = ["api.wolframalpha.com"]
+FLICKR_API_KEY = ["api.flickr.com"]
+TUMBLR_API_KEY = ["api.tumblr.com"]
+PREDICTHQ_TOKEN = ["api.predicthq.com"]
+THETVDB_TOKEN = ["api4.thetvdb.com"]
+GEONAMES_USERNAME = ["secure.geonames.org"]
+SOUNDCLOUD_TOKEN = ["api.soundcloud.com"]
+INFERMEDICA_APP_ID = ["api.infermedica.com"]
+INFERMEDICA_APP_KEY = ["api.infermedica.com"]
+SURVEYMONKEY_TOKEN = ["api.surveymonkey.com"]
+MUSIXMATCH_API_KEY = ["api.musixmatch.com"]
+RESTCOUNTRIES_API_KEY = ["api.restcountries.com"]
+CENSUS_API_KEY = ["api.census.gov"]

@@ -281,6 +281,62 @@ test "egress policy blocks SSRF, cloud IMDS, traversal, and secret exfiltration"
     assert path_blocked
 }
 
+test "public_apis collection and example policy parse and match for every request" {
+    provide { std.sys.Host } {
+        let col_path = if std.sys.Fs.exists("collections/public_apis.coag.toml") ?? false {
+            "collections/public_apis.coag.toml"
+        } else {
+            "../../collections/public_apis.coag.toml"
+        }
+        let pol_path = if std.sys.Fs.exists("coagula-policy.example.toml") ?? false {
+            "coagula-policy.example.toml"
+        } else {
+            "../../coagula-policy.example.toml"
+        }
+        let col = parse_collection_toml(std.sys.Fs.read_text(col_path)?)?
+        let pol = parse_policy_toml(std.sys.Fs.read_text(pol_path)?)?
+        assert col.requests.len() == 78u64
+        // GitLab comes first, before GitHub, in every list
+        assert col.requests[0].name == "gitlab_project_rest"
+        assert col.requests[1].name == "gitlab_public_projects"
+        assert col.requests[2].name == "gitlab_project_graphql"
+        assert col.requests[3].name == "github_blood_repo"
+        assert pol.allowed_hosts.len() > 0u64 && pol.allowed_hosts[0] == "*.gitlab.com"
+        assert pol.secret_rules.len() > 0u64 && pol.secret_rules[0].env_var == "GITLAB_TOKEN"
+
+        let env_opt = col.find_env("public")
+        assert env_opt is .Some(_)
+        let .Some(env) = env_opt else { return }
+        let seen: Set<str> = Set.new<str>()
+        for r in col.requests {
+            assert seen.insert(r.name.clone())
+            let resolved = resolve_request(r, env)
+            assert resolved.missing_vars.is_empty()
+            let _ = extract_url_host(resolved.spec.url)?
+            check_policy_request(pol, resolved.spec, resolved.used_vars.view_of())?
+            if resolved.spec.body.len() > 0u64 {
+                if resolved.spec.header_value("content-type") is .Some(ct) {
+                    if ascii_contains_ignore_case(ct, "application/json") {
+                        let _ = std.json.format_pretty(resolved.spec.body)?
+                    }
+                }
+            }
+        }
+        let serialized = serialize_collection_toml(col)
+        assert serialized.contains("\"env:GITLAB_TOKEN\"")
+        assert serialized.contains("\"env:GITHUB_TOKEN\"")
+        assert serialized.contains("\"env:SALESFORCE_TOKEN\"")
+        assert serialized.contains("\"env:LOB_BASIC_AUTH\"")
+        assert serialized.contains("\"env:GIPHY_API_KEY\"")
+        assert serialized.contains("\"env:BITLY_TOKEN\"")
+        assert serialized.contains("\"env:STRIPE_API_KEY\"")
+        assert serialized.contains("\"env:SPOTIFY_TOKEN\"")
+        let roundtrip = parse_collection_toml(serialized)?
+        assert roundtrip.requests.len() == 78u64
+        assert roundtrip.requests[0].name == "gitlab_project_rest"
+    }
+}
+
 /// Benchmark: extracting JSON shape from a large repeated array payload via zero-DOM Cursor.
 pub fn bench_shape_large_json(mut b: std.perf.Bencher) -> u64 {
     let buf = std.bytes.Bytes.with_capacity(65536u64)

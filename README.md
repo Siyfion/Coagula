@@ -22,6 +22,10 @@ The macOS build uses Metal. On Windows, build with `-o coagula.exe` and use `.\c
 
 > Blood's TLS and cryptography libraries are pre-alpha and unaudited. Use Coagula for development and staging. Review what you share with a model, including response data, headers and local history.
 
+### Releases
+
+Releases are versioned from `pkg/core/lib.blood` (`VERSION`) and tagged as `vX.Y.Z`. Pushing a matching tag (for example, `git tag -a v0.2.1 -m "Coagula v0.2.1" && git push origin v0.2.1`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which verifies the tag matches `VERSION`, runs `blood check`, `blood lint`, and `blood test`, builds macOS arm64 and Windows x86-64 release archives with `SHA256SUMS.txt`, and publishes a GitHub Release with auto-generated notes from [`.github/release.yml`](.github/release.yml).
+
 ## Desktop and terminal
 
 Paste a `curl` command into the desktop URL bar to create a request, or open **Commands** to find a request or action. Drafts, comparison settings and results stay with each request. Long parameter and header lists scroll inside the editor so the response stays visible. Use **Find** for text and **Extract** for JSON paths.
@@ -40,11 +44,11 @@ Use `./coagula tui collections/public_apis.coag.toml` over SSH or in a terminal.
 ## CLI
 
 ```sh
+./coagula graphql https://gitlab.com/api/graphql '{ project(fullPath: "gitlab-org/gitlab") { name } }' --shape
+./coagula run collections/public_apis.coag.toml gitlab_project_rest --env public --no-samples --save-history
 ./coagula GET https://api.github.com/repos/anomalyco/blood
 ./coagula GET https://api.github.com/repos/anomalyco/blood --json --extract full_name --fail
-./coagula graphql https://gitlab.com/api/graphql '{ project(fullPath: "gitlab-org/gitlab") { name } }' --shape
-./coagula run collections/public_apis.coag.toml github_blood_repo --env public --no-samples --save-history
-./coagula history --search github --limit 20
+./coagula history --search gitlab --limit 20
 ./coagula workflow collections/demo.coag.toml smoke_flow --env httpbin
 ./coagula import curl 'curl https://api.example.com/v1/events --json "{\"ok\":true}"' --toml
 printf '%s\n' '{"items":[{"id":1},{"id":2}]}' | ./coagula shape - --no-samples
@@ -95,7 +99,7 @@ For discovery, call `coagula_list_collection` with `file` and optional `env`. It
 1. Call `coagula_run_saved` for the repository summary.
 
    ```json
-   {"file":"collections/public_apis.coag.toml","request":"github_blood_repo","env":"public","show_samples":false}
+   {"file":"collections/public_apis.coag.toml","request":"gitlab_project_rest","env":"public","show_samples":false}
    ```
 
 2. Check `status`, then pass the returned `response_id` to `coagula_inspect` in the same session. Replace `resp_1` with the actual ID.

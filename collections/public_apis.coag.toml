@@ -1,18 +1,155 @@
 name = "public-apis"
-base_url = "https://api.github.com"
+base_url = "https://gitlab.com/api/v4"
 
 [env.public]
-GITHUB_API = "https://api.github.com"
 GITLAB_API = "https://gitlab.com/api/v4"
 GITLAB_GQL = "https://gitlab.com/api/graphql"
+GITHUB_API = "https://api.github.com"
 VERCEL_API = "https://api.vercel.com"
 VERCEL_STATUS = "https://www.vercel-status.com/api/v2"
 CF_API = "https://api.cloudflare.com/client/v4"
 CF_STATUS = "https://www.cloudflarestatus.com/api/v2"
-GITHUB_TOKEN = "env:GITHUB_TOKEN"
 GITLAB_TOKEN = "env:GITLAB_TOKEN"
+GITHUB_TOKEN = "env:GITHUB_TOKEN"
 VERCEL_TOKEN = "env:VERCEL_TOKEN"
 CLOUDFLARE_API_TOKEN = "env:CLOUDFLARE_API_TOKEN"
+SALESFORCE_STATUS = "https://api.status.salesforce.com/v1"
+SALESFORCE_INSTANCE = "https://example.my.salesforce.com"
+MSGRAPH_API = "https://graph.microsoft.com/v1.0"
+MS_OPENID = "https://login.microsoftonline.com/common/v2.0"
+SLACK_API = "https://slack.com/api"
+SLACK_STATUS = "https://slack-status.com/api/v2.0.0"
+PAYPAL_API = "https://api-m.sandbox.paypal.com"
+ZOHO_CRM_API = "https://www.zohoapis.com/crm/v8"
+MERAKI_API = "https://api.meraki.com/api/v1"
+MERAKI_STATUS = "https://status.meraki.net/api/v2"
+PIPEDRIVE_API = "https://api.pipedrive.com/v1"
+AMPLITUDE_API = "https://api2.amplitude.com"
+AMPLITUDE_STATUS = "https://amplitude.statuspage.io/api/v2"
+HOTELBEDS_API = "https://api.test.hotelbeds.com"
+PINGONE_API = "https://api.pingone.com/v1"
+PINGONE_STATUS = "https://status.pingidentity.com/api/v2"
+LOB_API = "https://api.lob.com/v1"
+LOB_STATUS = "https://status.lob.com/api/v2"
+SALESFORCE_TOKEN = "env:SALESFORCE_TOKEN"
+MSGRAPH_TOKEN = "env:MSGRAPH_TOKEN"
+SLACK_TOKEN = "env:SLACK_TOKEN"
+PAYPAL_BASIC_AUTH = "env:PAYPAL_BASIC_AUTH"
+PAYPAL_TOKEN = "env:PAYPAL_TOKEN"
+ZOHO_CRM_TOKEN = "env:ZOHO_CRM_TOKEN"
+MERAKI_API_KEY = "env:MERAKI_API_KEY"
+PIPEDRIVE_API_TOKEN = "env:PIPEDRIVE_API_TOKEN"
+AMPLITUDE_API_KEY = "env:AMPLITUDE_API_KEY"
+HOTELBEDS_API_KEY = "env:HOTELBEDS_API_KEY"
+HOTELBEDS_SIGNATURE = "env:HOTELBEDS_SIGNATURE"
+PINGONE_TOKEN = "env:PINGONE_TOKEN"
+LOB_BASIC_AUTH = "env:LOB_BASIC_AUTH"
+NASA_API = "https://api.nasa.gov"
+NASA_API_KEY = "DEMO_KEY"
+RANDOM_FACT_API = "https://uselessfacts.jsph.pl/api/v2"
+GIPHY_API = "https://api.giphy.com/v1"
+OPENWEATHER_API = "https://api.openweathermap.org/data/2.5"
+BITLY_API = "https://api-ssl.bitly.com/v4"
+SUNRISE_SUNSET_API = "https://api.sunrise-sunset.org"
+OPEN_NOTIFY_API = "http://api.open-notify.org"
+GOOGLE_FONTS_API = "https://www.googleapis.com/webfonts/v1"
+GIPHY_API_KEY = "env:GIPHY_API_KEY"
+OPENWEATHER_API_KEY = "env:OPENWEATHER_API_KEY"
+BITLY_TOKEN = "env:BITLY_TOKEN"
+GOOGLE_FONTS_API_KEY = "env:GOOGLE_FONTS_API_KEY"
+DATAMUSE_API = "https://api.datamuse.com"
+RUBYGEMS_API = "https://rubygems.org/api/v1"
+DECK_OF_CARDS_API = "https://deckofcardsapi.com/api"
+WIKIPEDIA_API = "https://en.wikipedia.org/api/rest_v1"
+ZIPPOPOTAM_API = "https://api.zippopotam.us"
+RESTCOUNTRIES_API = "https://api.restcountries.com/countries/v5"
+RESTCOUNTRIES_API_KEY = "env:RESTCOUNTRIES_API_KEY"
+PICSUM_API = "https://picsum.photos/v2"
+COMMONCRAWL_API = "https://index.commoncrawl.org"
+CENSUS_API = "https://api.census.gov/data"
+CENSUS_API_KEY = "env:CENSUS_API_KEY"
+DAILYMOTION_API = "https://api.dailymotion.com"
+USDA_FDC_API = "https://api.nal.usda.gov/fdc/v1"
+DATA_GOV_API = "https://api.data.gov"
+DATA_GOV_API_KEY = "DEMO_KEY"
+STEAM_API = "https://api.steampowered.com"
+CLOUDCONVERT_API = "https://api.cloudconvert.com/v2"
+STRIPE_API = "https://api.stripe.com/v1"
+TWILIO_API = "https://api.twilio.com/2010-04-01"
+SENDGRID_API = "https://api.sendgrid.com/v3"
+MAILCHIMP_API = "https://us1.api.mailchimp.com/3.0"
+SPOTIFY_API = "https://api.spotify.com/v1"
+TMDB_API = "https://api.themoviedb.org/3"
+YELP_API = "https://api.yelp.com/v3"
+VIMEO_API = "https://api.vimeo.com"
+NYT_API = "https://api.nytimes.com/svc"
+X_API = "https://api.x.com/2"
+REDDIT_API = "https://oauth.reddit.com"
+EBAY_API = "https://api.ebay.com"
+YOUTUBE_API = "https://www.googleapis.com/youtube/v3"
+GOOGLE_KG_API = "https://kgsearch.googleapis.com/v1"
+SPOONACULAR_API = "https://api.spoonacular.com"
+WOLFRAM_API = "https://api.wolframalpha.com/v2"
+FLICKR_API = "https://api.flickr.com/services/rest"
+TUMBLR_API = "https://api.tumblr.com/v2"
+PREDICTHQ_API = "https://api.predicthq.com/v1"
+THETVDB_API = "https://api4.thetvdb.com/v4"
+GEONAMES_API = "https://secure.geonames.org"
+SOUNDCLOUD_API = "https://api.soundcloud.com"
+INFERMEDICA_API = "https://api.infermedica.com/v3"
+SURVEYMONKEY_API = "https://api.surveymonkey.com/v3"
+MUSIXMATCH_API = "https://api.musixmatch.com/ws/1.1"
+STRIPE_API_KEY = "env:STRIPE_API_KEY"
+TWILIO_BASIC_AUTH = "env:TWILIO_BASIC_AUTH"
+SENDGRID_API_KEY = "env:SENDGRID_API_KEY"
+MAILCHIMP_API_KEY = "env:MAILCHIMP_API_KEY"
+SPOTIFY_TOKEN = "env:SPOTIFY_TOKEN"
+TMDB_TOKEN = "env:TMDB_TOKEN"
+YELP_API_KEY = "env:YELP_API_KEY"
+VIMEO_TOKEN = "env:VIMEO_TOKEN"
+NYT_API_KEY = "env:NYT_API_KEY"
+X_BEARER_TOKEN = "env:X_BEARER_TOKEN"
+REDDIT_TOKEN = "env:REDDIT_TOKEN"
+EBAY_TOKEN = "env:EBAY_TOKEN"
+GOOGLE_API_KEY = "env:GOOGLE_API_KEY"
+SPOONACULAR_API_KEY = "env:SPOONACULAR_API_KEY"
+WOLFRAM_APP_ID = "env:WOLFRAM_APP_ID"
+FLICKR_API_KEY = "env:FLICKR_API_KEY"
+TUMBLR_API_KEY = "env:TUMBLR_API_KEY"
+PREDICTHQ_TOKEN = "env:PREDICTHQ_TOKEN"
+THETVDB_TOKEN = "env:THETVDB_TOKEN"
+GEONAMES_USERNAME = "env:GEONAMES_USERNAME"
+SOUNDCLOUD_TOKEN = "env:SOUNDCLOUD_TOKEN"
+INFERMEDICA_APP_ID = "env:INFERMEDICA_APP_ID"
+INFERMEDICA_APP_KEY = "env:INFERMEDICA_APP_KEY"
+SURVEYMONKEY_TOKEN = "env:SURVEYMONKEY_TOKEN"
+MUSIXMATCH_API_KEY = "env:MUSIXMATCH_API_KEY"
+
+[[request]]
+name = "gitlab_project_rest"
+method = "GET"
+url = "{{GITLAB_API}}/projects/gitlab-org%2Fgitlab"
+description = "GitLab Public REST API: gitlab-org/gitlab project details"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "gitlab_public_projects"
+method = "GET"
+url = "{{GITLAB_API}}/projects?visibility=public&order_by=star_count&per_page=5"
+description = "GitLab Public REST API: Top starred public projects"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "gitlab_project_graphql"
+method = "POST"
+url = "{{GITLAB_GQL}}"
+description = "GitLab Public GraphQL API (works unauthenticated!)"
+body = "{\"query\":\"{ project(fullPath: \\\"gitlab-org/gitlab\\\") { id name fullPath starCount forksCount webUrl } }\"}"
+[request.headers]
+Content-Type = "application/json"
+Accept = "application/json"
 
 [[request]]
 name = "github_blood_repo"
@@ -40,32 +177,6 @@ body = "{\"query\":\"{ viewer { login name repositories(first: 5) { nodes { name
 [request.headers]
 Authorization = "Bearer {{GITHUB_TOKEN}}"
 Content-Type = "application/json"
-
-[[request]]
-name = "gitlab_project_rest"
-method = "GET"
-url = "{{GITLAB_API}}/projects/gitlab-org%2Fgitlab"
-description = "GitLab Public REST API: gitlab-org/gitlab project details"
-[request.headers]
-Accept = "application/json"
-
-[[request]]
-name = "gitlab_public_projects"
-method = "GET"
-url = "{{GITLAB_API}}/projects?visibility=public&order_by=star_count&per_page=5"
-description = "GitLab Public REST API: Top starred public projects"
-[request.headers]
-Accept = "application/json"
-
-[[request]]
-name = "gitlab_project_graphql"
-method = "POST"
-url = "{{GITLAB_GQL}}"
-description = "GitLab Public GraphQL API (works unauthenticated!)"
-body = "{\"query\":\"{ project(fullPath: \\\"gitlab-org/gitlab\\\") { id name fullPath starCount forksCount webUrl } }\"}"
-[request.headers]
-Content-Type = "application/json"
-Accept = "application/json"
 
 [[request]]
 name = "cloudflare_status"
@@ -99,4 +210,598 @@ url = "{{VERCEL_API}}/v2/user"
 description = "Vercel REST API: authenticated user (uses VERCEL_TOKEN env var)"
 [request.headers]
 Authorization = "Bearer {{VERCEL_TOKEN}}"
+Accept = "application/json"
+
+# ---------------------------------------------------------------------------
+# Postman "Most Popular APIs This Year" (13 APIs)
+# https://www.postman.com/explore/most-popular-apis-this-year
+# ---------------------------------------------------------------------------
+
+[[request]]
+name = "salesforce_status_products"
+method = "GET"
+url = "{{SALESFORCE_STATUS}}/products"
+description = "Salesforce Status API: products catalog (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "salesforce_instances_status"
+method = "GET"
+url = "{{SALESFORCE_STATUS}}/instances/status/preview"
+description = "Salesforce Status API: instance health preview (~1.4 MiB JSON, great for --shape)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "salesforce_limits"
+method = "GET"
+url = "{{SALESFORCE_INSTANCE}}/services/data/v62.0/limits/"
+description = "Salesforce Platform REST API v62.0: org API limits (set SALESFORCE_INSTANCE & SALESFORCE_TOKEN)"
+[request.headers]
+Authorization = "Bearer {{SALESFORCE_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "msgraph_openid_config"
+method = "GET"
+url = "{{MS_OPENID}}/.well-known/openid-configuration"
+description = "Microsoft identity platform / Graph OpenID discovery metadata (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "msgraph_me"
+method = "GET"
+url = "{{MSGRAPH_API}}/me"
+description = "Microsoft Graph API v1.0: signed-in user profile (requires MSGRAPH_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{MSGRAPH_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "slack_api_test"
+method = "GET"
+url = "{{SLACK_API}}/api.test"
+description = "Slack Web API: connectivity check (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "slack_status"
+method = "GET"
+url = "{{SLACK_STATUS}}/current"
+description = "Slack Status API v2.0.0: current service health (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "slack_auth_test"
+method = "POST"
+url = "{{SLACK_API}}/auth.test"
+description = "Slack Web API: verify bot/user token (requires SLACK_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{SLACK_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "paypal_oauth_token"
+method = "POST"
+url = "{{PAYPAL_API}}/v1/oauth2/token"
+description = "PayPal Sandbox API: exchange Basic client_id:secret (base64) for OAuth2 token (requires PAYPAL_BASIC_AUTH)"
+body = "grant_type=client_credentials"
+[request.headers]
+Authorization = "Basic {{PAYPAL_BASIC_AUTH}}"
+Content-Type = "application/x-www-form-urlencoded"
+Accept = "application/json"
+
+[[request]]
+name = "paypal_list_products"
+method = "GET"
+url = "{{PAYPAL_API}}/v1/catalogs/products?page_size=5"
+description = "PayPal Sandbox API: list catalog products (requires PAYPAL_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{PAYPAL_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "zoho_crm_modules"
+method = "GET"
+url = "{{ZOHO_CRM_API}}/settings/modules"
+description = "Zoho CRM REST API v8: list module metadata (requires ZOHO_CRM_TOKEN env var)"
+[request.headers]
+Authorization = "Zoho-oauthtoken {{ZOHO_CRM_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "meraki_status"
+method = "GET"
+url = "{{MERAKI_STATUS}}/summary.json"
+description = "Cisco Meraki Status API: global service health (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "meraki_organizations"
+method = "GET"
+url = "{{MERAKI_API}}/organizations"
+description = "Cisco Meraki Dashboard API v1: list accessible organizations (requires MERAKI_API_KEY env var)"
+[request.headers]
+Authorization = "Bearer {{MERAKI_API_KEY}}"
+Accept = "application/json"
+
+[[request]]
+name = "pipedrive_me"
+method = "GET"
+url = "{{PIPEDRIVE_API}}/users/me"
+description = "Pipedrive API v1: current authenticated user (requires PIPEDRIVE_API_TOKEN env var)"
+[request.headers]
+x-api-token = "{{PIPEDRIVE_API_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "amplitude_status"
+method = "GET"
+url = "{{AMPLITUDE_STATUS}}/summary.json"
+description = "Amplitude Status API: global service health (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "amplitude_httpapi_event"
+method = "POST"
+url = "{{AMPLITUDE_API}}/2/httpapi"
+description = "Amplitude Analytics HTTP V2 API: ingest a test event (requires AMPLITUDE_API_KEY env var)"
+body = "{\"api_key\":\"{{AMPLITUDE_API_KEY}}\",\"events\":[{\"user_id\":\"coagula-test-user\",\"event_type\":\"coagula_ping\"}]}"
+[request.headers]
+Content-Type = "application/json"
+Accept = "application/json"
+
+[[request]]
+name = "hotelbeds_booking_status"
+method = "GET"
+url = "{{HOTELBEDS_API}}/hotel-api/1.0/status"
+description = "APITUDE by Hotelbeds BookingAPI: status check (requires HOTELBEDS_API_KEY & HOTELBEDS_SIGNATURE = SHA256(apiKey + secret + unixTimestamp))"
+[request.headers]
+Api-key = "{{HOTELBEDS_API_KEY}}"
+X-Signature = "{{HOTELBEDS_SIGNATURE}}"
+Accept = "application/json"
+
+[[request]]
+name = "pingone_status"
+method = "GET"
+url = "{{PINGONE_STATUS}}/summary.json"
+description = "Ping Identity / PingOne Status API: global service health (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "pingone_environments"
+method = "GET"
+url = "{{PINGONE_API}}/environments"
+description = "PingOne Platform API v1: list identity environments (requires PINGONE_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{PINGONE_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "lob_status"
+method = "GET"
+url = "{{LOB_STATUS}}/summary.json"
+description = "Lob Status API: global service health (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "lob_list_addresses"
+method = "GET"
+url = "{{LOB_API}}/addresses?limit=5"
+description = "Lob API v1: list addresses (requires Basic auth base64(api_key:) in LOB_BASIC_AUTH env var)"
+[request.headers]
+Authorization = "Basic {{LOB_BASIC_AUTH}}"
+Accept = "application/json"
+
+# ---------------------------------------------------------------------------
+# Medium "Top 50 Most Popular APIs (Updated for 2022)" (10 APIs listed in post)
+# https://medium.com/@kamalganwani4/top-50-most-popular-apis-updated-for-2022-457e08916914
+# ---------------------------------------------------------------------------
+
+[[request]]
+name = "nasa_neo_browse"
+method = "GET"
+url = "{{NASA_API}}/neo/rest/v1/neo/browse?size=1&api_key={{NASA_API_KEY}}"
+description = "NASA APIs: Near-Earth Object asteroid catalog (works with DEMO_KEY)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "random_useless_fact"
+method = "GET"
+url = "{{RANDOM_FACT_API}}/facts/random"
+description = "Random Useless Facts API: random fact (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "giphy_trending"
+method = "GET"
+url = "{{GIPHY_API}}/gifs/trending?api_key={{GIPHY_API_KEY}}&limit=5"
+description = "GIPHY API: trending GIFs (requires GIPHY_API_KEY env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "openweather_current"
+method = "GET"
+url = "{{OPENWEATHER_API}}/weather?q=London&appid={{OPENWEATHER_API_KEY}}&units=metric"
+description = "OpenWeatherMap API: current weather for London (requires OPENWEATHER_API_KEY env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "bitly_user"
+method = "GET"
+url = "{{BITLY_API}}/user"
+description = "Bitly API v4: authenticated user info (requires BITLY_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{BITLY_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "sunrise_sunset"
+method = "GET"
+url = "{{SUNRISE_SUNSET_API}}/json?lat=36.7201600&lng=-4.4203400&formatted=0"
+description = "Sunrise-Sunset API: sunrise and sunset times by coordinates (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "iss_location_now"
+method = "GET"
+url = "{{OPEN_NOTIFY_API}}/iss-now.json"
+description = "Open Notify ISS Location API: live International Space Station coordinates (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "google_fonts_list"
+method = "GET"
+url = "{{GOOGLE_FONTS_API}}/webfonts?key={{GOOGLE_FONTS_API_KEY}}&sort=popularity"
+description = "Google Fonts Developer API: list font families by popularity (requires GOOGLE_FONTS_API_KEY env var)"
+[request.headers]
+Accept = "application/json"
+
+# ---------------------------------------------------------------------------
+# JoshCheek "A big list of APIs" Gist (active APIs, deduplicated)
+# https://gist.github.com/JoshCheek/e66eca18c64f644916ca8633b0531164
+# ---------------------------------------------------------------------------
+
+[[request]]
+name = "datamuse_words"
+method = "GET"
+url = "{{DATAMUSE_API}}/words?ml=ringing+in+the+ears&max=5"
+description = "Datamuse API: word-finding and semantic similarity (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "rubygems_rails"
+method = "GET"
+url = "{{RUBYGEMS_API}}/gems/rails.json"
+description = "RubyGems API: gem metadata for rails (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "deck_of_cards_shuffle"
+method = "GET"
+url = "{{DECK_OF_CARDS_API}}/deck/new/shuffle/?deck_count=1"
+description = "Deck of Cards API: create and shuffle a deck (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "wikipedia_rest_summary"
+method = "GET"
+url = "{{WIKIPEDIA_API}}/page/summary/REST"
+description = "Wikipedia REST API: article summary for REST (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "zippopotam_us_90210"
+method = "GET"
+url = "{{ZIPPOPOTAM_API}}/us/90210"
+description = "Zippopotam.us API: postal code lookup for 90210 (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "restcountries_japan"
+method = "GET"
+url = "{{RESTCOUNTRIES_API}}/names.common/Japan"
+description = "REST Countries API v5: country metadata for Japan (requires RESTCOUNTRIES_API_KEY env var; v3.1 was deprecated)"
+[request.headers]
+Authorization = "Bearer {{RESTCOUNTRIES_API_KEY}}"
+Accept = "application/json"
+
+[[request]]
+name = "picsum_list"
+method = "GET"
+url = "{{PICSUM_API}}/list?page=1&limit=3"
+description = "Lorem Picsum (successor to Unsplash.it): list sample photos (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "commoncrawl_indexes"
+method = "GET"
+url = "{{COMMONCRAWL_API}}/collinfo.json"
+description = "Common Crawl Index API: list crawl collections (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "census_california_pop"
+method = "GET"
+url = "{{CENSUS_API}}/2020/dec/pl?get=NAME,P1_001N&for=state:06&key={{CENSUS_API_KEY}}"
+description = "US Census Bureau API: 2020 decennial population for California (requires CENSUS_API_KEY env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "dailymotion_videos"
+method = "GET"
+url = "{{DAILYMOTION_API}}/videos?limit=3&fields=id,title,channel"
+description = "Dailymotion API: list public videos (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "usda_food_search"
+method = "GET"
+url = "{{USDA_FDC_API}}/foods/search?query=apple&pageSize=3&api_key={{DATA_GOV_API_KEY}}"
+description = "USDA FoodData Central API: food composition search (defaults to DEMO_KEY)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "datagov_college_scorecard"
+method = "GET"
+url = "{{DATA_GOV_API}}/ed/collegescorecard/v1/schools?school.name=MIT&per_page=1&api_key={{DATA_GOV_API_KEY}}"
+description = "data.gov College Scorecard API: school lookup for MIT (defaults to DEMO_KEY)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "steam_tf2_news"
+method = "GET"
+url = "{{STEAM_API}}/ISteamNews/GetNewsForApp/v2/?appid=440&count=3"
+description = "Steam Web API: Team Fortress 2 news feed (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "cloudconvert_operations"
+method = "GET"
+url = "{{CLOUDCONVERT_API}}/operations?per_page=3"
+description = "CloudConvert API v2: supported conversion operations (works unauthenticated)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "stripe_balance"
+method = "GET"
+url = "{{STRIPE_API}}/balance"
+description = "Stripe API v1: account balance (requires STRIPE_API_KEY env var)"
+[request.headers]
+Authorization = "Bearer {{STRIPE_API_KEY}}"
+Accept = "application/json"
+
+[[request]]
+name = "twilio_accounts"
+method = "GET"
+url = "{{TWILIO_API}}/Accounts.json"
+description = "Twilio API: list accounts (requires base64(SID:AuthToken) in TWILIO_BASIC_AUTH env var)"
+[request.headers]
+Authorization = "Basic {{TWILIO_BASIC_AUTH}}"
+Accept = "application/json"
+
+[[request]]
+name = "sendgrid_profile"
+method = "GET"
+url = "{{SENDGRID_API}}/user/profile"
+description = "SendGrid API v3: user profile (requires SENDGRID_API_KEY env var)"
+[request.headers]
+Authorization = "Bearer {{SENDGRID_API_KEY}}"
+Accept = "application/json"
+
+[[request]]
+name = "mailchimp_ping"
+method = "GET"
+url = "{{MAILCHIMP_API}}/ping"
+description = "Mailchimp Marketing API v3: health check (set MAILCHIMP_API to your dc & MAILCHIMP_API_KEY env var)"
+[request.headers]
+Authorization = "Bearer {{MAILCHIMP_API_KEY}}"
+Accept = "application/json"
+
+[[request]]
+name = "spotify_categories"
+method = "GET"
+url = "{{SPOTIFY_API}}/browse/categories?limit=5"
+description = "Spotify Web API: browse categories (requires SPOTIFY_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{SPOTIFY_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "tmdb_popular_movies"
+method = "GET"
+url = "{{TMDB_API}}/movie/popular?page=1"
+description = "TMDB API v3: popular movies (requires TMDB_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{TMDB_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "yelp_businesses_search"
+method = "GET"
+url = "{{YELP_API}}/businesses/search?location=NYC&limit=3"
+description = "Yelp Fusion API v3: business search (requires YELP_API_KEY env var)"
+[request.headers]
+Authorization = "Bearer {{YELP_API_KEY}}"
+Accept = "application/json"
+
+[[request]]
+name = "vimeo_categories"
+method = "GET"
+url = "{{VIMEO_API}}/categories?per_page=5"
+description = "Vimeo API: list video categories (requires VIMEO_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{VIMEO_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "nytimes_top_tech"
+method = "GET"
+url = "{{NYT_API}}/topstories/v2/technology.json?api-key={{NYT_API_KEY}}"
+description = "New York Times Top Stories API: technology stories (requires NYT_API_KEY env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "x_users_me"
+method = "GET"
+url = "{{X_API}}/users/me"
+description = "X (Twitter) API v2: authenticated user lookup (requires X_BEARER_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{X_BEARER_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "reddit_programming_top"
+method = "GET"
+url = "{{REDDIT_API}}/r/programming/top?limit=3"
+description = "Reddit OAuth API: top posts in r/programming (requires REDDIT_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{REDDIT_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "ebay_browse_search"
+method = "GET"
+url = "{{EBAY_API}}/buy/browse/v1/item_summary/search?q=laptop&limit=3"
+description = "eBay Browse API: item search (requires EBAY_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{EBAY_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "youtube_popular_videos"
+method = "GET"
+url = "{{YOUTUBE_API}}/videos?part=snippet&chart=mostPopular&maxResults=3&key={{GOOGLE_API_KEY}}"
+description = "YouTube Data API v3: most popular videos (requires GOOGLE_API_KEY env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "google_knowledge_graph"
+method = "GET"
+url = "{{GOOGLE_KG_API}}/entities:search?query=blood&limit=3&key={{GOOGLE_API_KEY}}"
+description = "Google Knowledge Graph Search API: entity lookup (requires GOOGLE_API_KEY env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "spoonacular_random_recipe"
+method = "GET"
+url = "{{SPOONACULAR_API}}/recipes/random?number=1&apiKey={{SPOONACULAR_API_KEY}}"
+description = "Spoonacular API: random recipe & nutrition (requires SPOONACULAR_API_KEY env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "wolfram_alpha_query"
+method = "GET"
+url = "{{WOLFRAM_API}}/query?input=pi&output=json&appid={{WOLFRAM_APP_ID}}"
+description = "Wolfram Alpha Full Results API v2: query pi (requires WOLFRAM_APP_ID env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "flickr_echo"
+method = "GET"
+url = "{{FLICKR_API}}/?method=flickr.test.echo&format=json&nojsoncallback=1&api_key={{FLICKR_API_KEY}}"
+description = "Flickr REST API: echo connectivity check (requires FLICKR_API_KEY env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "tumblr_blog_info"
+method = "GET"
+url = "{{TUMBLR_API}}/blog/staff.tumblr.com/info?api_key={{TUMBLR_API_KEY}}"
+description = "Tumblr API v2: blog metadata (requires TUMBLR_API_KEY env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "predicthq_events"
+method = "GET"
+url = "{{PREDICTHQ_API}}/events/?limit=3"
+description = "PredictHQ API v1: event intelligence (requires PREDICTHQ_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{PREDICTHQ_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "thetvdb_genres"
+method = "GET"
+url = "{{THETVDB_API}}/genres"
+description = "TheTVDB API v4: list genres (requires THETVDB_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{THETVDB_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "geonames_search"
+method = "GET"
+url = "{{GEONAMES_API}}/searchJSON?q=london&maxRows=3&username={{GEONAMES_USERNAME}}"
+description = "GeoNames API: place name search (requires GEONAMES_USERNAME env var)"
+[request.headers]
+Accept = "application/json"
+
+[[request]]
+name = "soundcloud_me"
+method = "GET"
+url = "{{SOUNDCLOUD_API}}/me"
+description = "SoundCloud API: authenticated user profile (requires SOUNDCLOUD_TOKEN env var)"
+[request.headers]
+Authorization = "OAuth {{SOUNDCLOUD_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "infermedica_info"
+method = "GET"
+url = "{{INFERMEDICA_API}}/info"
+description = "Infermedica API v3: model info & status (requires INFERMEDICA_APP_ID & INFERMEDICA_APP_KEY env vars)"
+[request.headers]
+App-Id = "{{INFERMEDICA_APP_ID}}"
+App-Key = "{{INFERMEDICA_APP_KEY}}"
+Accept = "application/json"
+
+[[request]]
+name = "surveymonkey_me"
+method = "GET"
+url = "{{SURVEYMONKEY_API}}/users/me"
+description = "SurveyMonkey API v3: authenticated user (requires SURVEYMONKEY_TOKEN env var)"
+[request.headers]
+Authorization = "Bearer {{SURVEYMONKEY_TOKEN}}"
+Accept = "application/json"
+
+[[request]]
+name = "musixmatch_chart_tracks"
+method = "GET"
+url = "{{MUSIXMATCH_API}}/chart.tracks.get?page=1&page_size=3&apikey={{MUSIXMATCH_API_KEY}}"
+description = "Musixmatch API v1.1: top chart tracks (requires MUSIXMATCH_API_KEY env var)"
+[request.headers]
 Accept = "application/json"
