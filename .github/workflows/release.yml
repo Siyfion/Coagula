@@ -30,7 +30,7 @@ jobs:
       is_draft: ${{ steps.version.outputs.is_draft }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Extract and verify VERSION
         id: version
@@ -86,7 +86,7 @@ jobs:
           # Note: linux-x86_64 can be added once Linux Vulkan is validated.
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Blood v${{ env.BLOOD_VERSION }} (macOS)
         if: runner.os == 'macOS'
@@ -179,7 +179,7 @@ jobs:
           Compress-Archive -Path $stageDir -DestinationPath "dist/$pkgName.zip" -Force
 
       - name: Upload release archive artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: dist/*
@@ -191,7 +191,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download built archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
