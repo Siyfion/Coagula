@@ -924,8 +924,8 @@ priv fn run_window(
     defer r.close()
     let spec = ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size { w: 1320.0, h: 840.0 },
-            min: .Some(ui.app.Size { w: 860.0, h: 560.0 }),
+            initial_size: ui.Size { w: 1320.0, h: 840.0 },
+            min: .Some(ui.Size { w: 860.0, h: 560.0 }),
         },
     }
     let opened = false

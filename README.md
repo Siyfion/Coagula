@@ -8,7 +8,7 @@
 
 ## Build and run
 
-Use Blood **v0.0.23** from the repository root. The test suite includes local HTTP fixtures and needs loopback access.
+Use Blood **v0.0.26** from the repository root. The test suite includes local HTTP fixtures and needs loopback access.
 
 ```sh
 blood check
@@ -18,7 +18,9 @@ blood build coagula.main -o coagula
 ./coagula ui collections/public_apis.coag.toml
 ```
 
-The macOS build uses Metal. On Windows, build with `-o coagula.exe` and use `.\coagula.exe` for Direct3D 12. Linux targets Vulkan and remains untested. The latest validation was on macOS.
+The macOS build uses Metal. On Windows, build with `-o coagula.exe` and use `.\coagula.exe` for Direct3D 12.
+
+> **Linux note:** The CLI, TUI (`coagula tui`), MCP server, benchmarks, and test suite run natively on Linux x86-64. The Linux Vulkan desktop UI (`coagula ui`) currently requires `wgpu-native` v29 installed under `/usr/local/` (`include/webgpu/{webgpu,wgpu}.h` and `lib/libwgpu_native.*`) — building without it compiles in headless mode and `coagula ui` exits with status `2`, and Blood `0.0.26` currently rejects `BLOOD_CC` wrappers pointing at `$HOME/.local/...` for external `.Blood` `ui` dependencies ([anomalyco/blood#5959](https://github.com/anomalyco/blood/issues/5959)). Prebuilt Linux desktop releases are deferred until upstream supports self-contained `wgpu-native` shipping ([anomalyco/blood#180](https://github.com/anomalyco/blood/issues/180)).
 
 > Blood's TLS and cryptography libraries are pre-alpha and unaudited. Use Coagula for development and staging. Review what you share with a model, including response data, headers and local history.
 
@@ -138,6 +140,21 @@ Coagula masks known request secrets and sensitive headers. The MCP cache also ma
 | `coagula_shape` | Summarize supplied JSON text, optionally without samples. |
 
 ## Benchmarks
+
+### Linux x86-64 · Coagula 0.2.2
+
+Intel Core i9-14900K, CachyOS Linux (kernel 7.4.0), Blood v0.0.26, release `-O3` (CLI/TUI/MCP build without the optional `wgpu-native` v29 desktop renderer). The [comparison harness](bench/compare_rivals.py) interleaves runs on the same machine against `xh 0.26.3`, `oha 1.17.0` (official PGO build), `jq 1.8.2` and `curl 8.24.0`.
+
+| Workload | Coagula | Same-machine comparison |
+|---|---:|---|
+| Executable on disk | 10.34 MiB | `xh` + `oha` + `jq` total 22.00 MiB (`jq` dynamically linked) |
+| JSON outline, 19.46 MiB with 150,000 records, 11 rounds | 7.40 ms · 26.9 MiB peak RSS | `jq 1.8.2` 153.69 ms · 185.3 MiB peak RSS |
+| Local HTTP GET, 31 rounds | 6.86 ms | `curl 8.24.0` 12.17 ms · `xh 0.26.3` 15.63 ms |
+| `--version`, 31 rounds | 5.23 ms | `jq` 2.37 ms · `xh` 3.69 ms · `oha` 4.41 ms · `curl` 10.71 ms |
+| `-n 2000 -c 32`, 11 rounds | 260,828 req/s · p50 0.065 ms · p99 0.838 ms | `oha 1.17.0` 111,981 req/s · p50 0.055 ms · p99 0.307 ms |
+| `-n 100000 -c 32`, 5 rounds | 2,062,635 req/s · p50 0.012 ms · p99 0.023 ms | `oha 1.17.0` 1,277,254 req/s · p50 0.018 ms · p99 0.083 ms |
+
+The table shows medians. Sustained throughput ranged from 835k to 2.31M req/s for Coagula and 1.08M to 1.53M for `oha` against the local C keep-alive fixture (plain HTTP/1.1, 80-byte response). `blood bench --samples 15` measured 17.34 µs per shape, 17.13 µs per path extraction and 299.2 ns per interpolation and redaction.
 
 ### macOS arm64 · Coagula 0.2.0
 

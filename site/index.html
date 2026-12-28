@@ -83,7 +83,7 @@
 
       <div class="wordmark-meta">
         <span class="pill red">coagula v0.2.2</span>
-        <span class="pill">100% blood v0.0.23</span>
+        <span class="pill">100% blood v0.0.26</span>
         <span class="pill">zero electron</span>
         <span class="pill">zero 3rd-party deps</span>
       </div>
@@ -174,7 +174,7 @@
           <span class="rail-kicker">01 // measured on real metal</span>
           <h2>stupidly fast</h2>
           <p>
-            medians from interleaved runs on the same machine for each platform. macOS uses v0.2.0. the windows i9-14900K results come from the previous build using the same local C fixture. see the <a href="https://github.com/Siyfion/coagula#benchmarks">benchmark methods</a>.
+            medians from interleaved runs on the same machine for each platform. Linux uses v0.2.2 (Blood v0.0.26) on i9-14900K, macOS uses v0.2.0 on M4 Max, and Windows uses the earlier i9-14900K build with the same local C fixture. see the <a href="https://github.com/Siyfion/coagula#benchmarks">benchmark methods</a>.
           </p>
           <div class="rail-pills" id="bench-tabs">
             <button type="button" class="rail-pill active" data-bench="json">
@@ -200,6 +200,7 @@
           <div class="os-switcher">
             <div class="qs-tabs" id="bench-os-tabs">
               <button type="button" class="tab-btn active" data-bench-os="macos">macOS · M4 Max</button>
+              <button type="button" class="tab-btn" data-bench-os="linux">Linux · i9-14900K</button>
               <button type="button" class="tab-btn" data-bench-os="windows">Windows · earlier build</button>
             </div>
           </div>
@@ -442,7 +443,7 @@
           <span class="rail-kicker">07 // one binary</span>
           <h2>get coagula</h2>
           <p>
-            build v0.2.2 with <strong>Blood v0.0.23</strong>. the application uses 27 locked first-party Blood modules. tests need local loopback access.
+            build v0.2.2 with <strong>Blood v0.0.26</strong>. the application uses 30 locked first-party Blood modules. tests need local loopback access.
           </p>
         </div>
 

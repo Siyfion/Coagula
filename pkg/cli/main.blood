@@ -1085,7 +1085,7 @@ pub fn main() -> u8 {
                     return 0u8
                 }
                 "-v" | "--version" | "version" => {
-                    print_line("coagula ${coagula.core.VERSION} (Blood 0.0.23)")
+                    print_line("coagula ${coagula.core.VERSION} (Blood 0.0.26)")
                     return 0u8
                 }
                 "import" => return cmd_import(args.view_of())

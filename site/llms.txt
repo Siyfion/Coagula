@@ -1,6 +1,6 @@
 # Coagula 0.2.2
 
-> API workbench written entirely in Blood v0.0.23. One native executable provides a CLI, GPU desktop, terminal UI, HTTP and GraphQL tools, load tests, race tests, diffs, workflows, SQLite history and a 13-tool stdio MCP server.
+> API workbench written entirely in Blood v0.0.26. One native executable provides a CLI, GPU desktop, terminal UI, HTTP and GraphQL tools, load tests, race tests, diffs, workflows, SQLite history and a 13-tool stdio MCP server.
 
 License: MIT
 

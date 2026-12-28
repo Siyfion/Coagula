@@ -66,8 +66,13 @@ with tempfile.TemporaryDirectory() as tmp:
     row = ('{"id":100001,"email":"engineer@coagula.dev","role":"systems","active":true,'
            '"latency_ms":1.42,"tags":["blood","native","zero-gc","mcp"]}')
     with open(big, "w") as f:
-        f.write('{"meta":{"service":"coagula","region":"us-east-1","version":23},"records":['
-                + ",".join([row] * 150000) + "]}")
+        f.write('{"meta":{"service":"coagula","region":"us-east-1","version":23},"records":[')
+        chunk = ",".join([row] * 1000)
+        for i in range(150):
+            if i:
+                f.write(",")
+            f.write(chunk)
+        f.write("]}")
     print(f"\n[3] {os.path.getsize(big) / MIB:.2f} MiB JSON SCHEMA (150,000 records, 11 interleaved rounds)")
     interleave({"coagula": [COAG, "shape", big],
                 "jq": [JQ, "{meta: (.meta|map_values(type)), records_len: (.records|length), "
