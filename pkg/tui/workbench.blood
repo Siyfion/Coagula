@@ -103,48 +103,48 @@ pub fn next_method(m: coagula.core.HttpMethod) -> coagula.core.HttpMethod {
     }
 }
 
-priv fn method_color(m: coagula.core.HttpMethod) -> tui.Color {
+priv fn method_color(m: coagula.core.HttpMethod) -> ui.tokens.PackedColor {
     match m {
-        .Get => tui.Color.hex(COL_OK)
-        .Post => tui.Color.hex(COL_CRIMSON)
-        .Put => tui.Color.hex(COL_WARN)
-        .Patch => tui.Color.hex(COL_WARN)
-        .Delete => tui.Color.hex(COL_ERR)
-        .Head => tui.Color.hex(COL_INFO)
-        .Options => tui.Color.hex(COL_MUTED)
+        .Get => ui.tokens.PackedColor.hex(COL_OK)
+        .Post => ui.tokens.PackedColor.hex(COL_CRIMSON)
+        .Put => ui.tokens.PackedColor.hex(COL_WARN)
+        .Patch => ui.tokens.PackedColor.hex(COL_WARN)
+        .Delete => ui.tokens.PackedColor.hex(COL_ERR)
+        .Head => ui.tokens.PackedColor.hex(COL_INFO)
+        .Options => ui.tokens.PackedColor.hex(COL_MUTED)
     }
 }
 
-priv fn status_color(code: u16) -> tui.Color {
+priv fn status_color(code: u16) -> ui.tokens.PackedColor {
     if code >= 200u16 && code < 300u16 {
-        tui.Color.hex(COL_OK)
+        ui.tokens.PackedColor.hex(COL_OK)
     } else if code >= 300u16 && code < 400u16 {
-        tui.Color.hex(COL_INFO)
+        ui.tokens.PackedColor.hex(COL_INFO)
     } else if code >= 400u16 && code < 500u16 {
-        tui.Color.hex(COL_WARN)
+        ui.tokens.PackedColor.hex(COL_WARN)
     } else {
-        tui.Color.hex(COL_ERR)
+        ui.tokens.PackedColor.hex(COL_ERR)
     }
 }
 
 pub fn blood_tui_theme() -> tui.Theme {
     tui.Theme {
-        sunken: tui.Color.hex(COL_VOID),
-        base: tui.Color.hex(COL_SURFACE),
-        raised: tui.Color.hex(COL_WELL),
-        overlay: tui.Color.hex(COL_WELL),
-        selected: tui.Color.hex(0x2B0B15u32),
-        text: tui.InkPen { foreground: tui.Color.hex(COL_TEXT) },
-        title: tui.InkPen { foreground: tui.Color.hex(COL_CRIMSON) },
-        quiet: tui.InkPen { foreground: tui.Color.hex(COL_MUTED) },
-        faint: tui.InkPen { foreground: tui.Color.hex(0x525260u32) },
-        accent: tui.InkPen { foreground: tui.Color.hex(COL_CRIMSON) },
-        link: tui.InkPen { foreground: tui.Color.hex(COL_INFO) },
-        ok: tui.InkPen { foreground: tui.Color.hex(COL_OK) },
-        warn: tui.InkPen { foreground: tui.Color.hex(COL_WARN) },
-        danger: tui.InkPen { foreground: tui.Color.hex(COL_ERR) },
-        border: tui.Color.hex(COL_BORDER),
-        border_focus: tui.Color.hex(COL_CRIMSON),
+        sunken: ui.tokens.PackedColor.hex(COL_VOID),
+        base: ui.tokens.PackedColor.hex(COL_SURFACE),
+        raised: ui.tokens.PackedColor.hex(COL_WELL),
+        overlay: ui.tokens.PackedColor.hex(COL_WELL),
+        selected: ui.tokens.PackedColor.hex(0x2B0B15u32),
+        text: tui.InkPen { foreground: ui.tokens.PackedColor.hex(COL_TEXT) },
+        title: tui.InkPen { foreground: ui.tokens.PackedColor.hex(COL_CRIMSON) },
+        quiet: tui.InkPen { foreground: ui.tokens.PackedColor.hex(COL_MUTED) },
+        faint: tui.InkPen { foreground: ui.tokens.PackedColor.hex(0x525260u32) },
+        accent: tui.InkPen { foreground: ui.tokens.PackedColor.hex(COL_CRIMSON) },
+        link: tui.InkPen { foreground: ui.tokens.PackedColor.hex(COL_INFO) },
+        ok: tui.InkPen { foreground: ui.tokens.PackedColor.hex(COL_OK) },
+        warn: tui.InkPen { foreground: ui.tokens.PackedColor.hex(COL_WARN) },
+        danger: tui.InkPen { foreground: ui.tokens.PackedColor.hex(COL_ERR) },
+        border: ui.tokens.PackedColor.hex(COL_BORDER),
+        border_focus: ui.tokens.PackedColor.hex(COL_CRIMSON),
         depth: .Truecolor,
         mode: .Dark,
     }
@@ -254,39 +254,39 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
     v.col(tui.Box {
         width: .Fill,
         height: .Fill,
-        background: tui.Color.hex(COL_VOID),
+        background: ui.tokens.PackedColor.hex(COL_VOID),
     }) { mut v =>
         // Top Brand & Telemetry Header
         v.row(tui.Box {
             width: .Fill,
             height: .Fixed(3u16),
-            background: tui.Color.hex(COL_SURFACE),
+            background: ui.tokens.PackedColor.hex(COL_SURFACE),
             border: .Single,
-            border_color: tui.Color.hex(COL_BORDER),
+            border_color: ui.tokens.PackedColor.hex(COL_BORDER),
             gap: 2u8,
             align: .Center,
         }) { mut v =>
             v.text(" COAGULA ", tui.TextOptions {
-                foreground: tui.Color.hex(COL_TEXT),
-                background: tui.Color.hex(COL_CRIMSON),
+                foreground: ui.tokens.PackedColor.hex(COL_TEXT),
+                background: ui.tokens.PackedColor.hex(COL_CRIMSON),
                 bold: true,
             })
             v.text("v${coagula.core.VERSION}", tui.TextOptions {
-                foreground: tui.Color.hex(COL_MUTED),
+                foreground: ui.tokens.PackedColor.hex(COL_MUTED),
             })
             v.text("collection:${s.collection.name}", tui.TextOptions {
-                foreground: tui.Color.hex(COL_TEXT),
+                foreground: ui.tokens.PackedColor.hex(COL_TEXT),
             })
             v.button("env_btn", "env:$env_name", .NextEnv, tui.ButtonOptions {
-                foreground: tui.Color.hex(COL_CRIMSON),
-                background: tui.Color.hex(COL_WELL),
+                foreground: ui.tokens.PackedColor.hex(COL_CRIMSON),
+                background: ui.tokens.PackedColor.hex(COL_WELL),
             })
             v.text("RSS:$rss_str", tui.TextOptions {
-                foreground: tui.Color.hex(COL_MUTED),
+                foreground: ui.tokens.PackedColor.hex(COL_MUTED),
             })
             v.button("quit_btn", "QUIT", .Quit, tui.ButtonOptions {
-                foreground: tui.Color.hex(COL_MUTED),
-                background: tui.Color.hex(COL_WELL),
+                foreground: ui.tokens.PackedColor.hex(COL_MUTED),
+                background: ui.tokens.PackedColor.hex(COL_WELL),
             })
         }
 
@@ -300,22 +300,22 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
             v.col(tui.Box {
                 width: .Fixed(28u16),
                 height: .Fill,
-                background: tui.Color.hex(COL_SURFACE),
+                background: ui.tokens.PackedColor.hex(COL_SURFACE),
                 border: .Single,
-                border_color: tui.Color.hex(COL_BORDER),
+                border_color: ui.tokens.PackedColor.hex(COL_BORDER),
                 gap: 0u8,
             }) { mut v =>
                 v.text(" REQUESTS (${s.collection.requests.len()})", tui.TextOptions {
-                    foreground: tui.Color.hex(COL_CRIMSON),
+                    foreground: ui.tokens.PackedColor.hex(COL_CRIMSON),
                     bold: true,
                 })
                 for i in 0..s.collection.requests.len() {
                     let req = s.collection.requests[i]
                     let is_sel = i == s.selected_idx
-                    let bg = if is_sel { tui.Color.hex(0x2B0B15u32) } else { tui.Color.hex(COL_SURFACE) }
+                    let bg = if is_sel { ui.tokens.PackedColor.hex(0x2B0B15u32) } else { ui.tokens.PackedColor.hex(COL_SURFACE) }
                     let label = "${req.method.as_str()} ${req.name}"
                     v.button("req_$i", label, .SelectRequest { idx: i }, tui.ButtonOptions {
-                        foreground: if is_sel { tui.Color.hex(COL_TEXT) } else { method_color(req.method) },
+                        foreground: if is_sel { ui.tokens.PackedColor.hex(COL_TEXT) } else { method_color(req.method) },
                         background: bg,
                         width: .Fill,
                     })
@@ -332,29 +332,29 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
                 v.row(tui.Box {
                     width: .Fill,
                     height: .Fixed(3u16),
-                    background: tui.Color.hex(COL_SURFACE),
+                    background: ui.tokens.PackedColor.hex(COL_SURFACE),
                     border: .Single,
-                    border_color: tui.Color.hex(COL_CRIMSON),
+                    border_color: ui.tokens.PackedColor.hex(COL_CRIMSON),
                     gap: 1u8,
                     align: .Center,
                 }) { mut v =>
                     v.button("method_btn", s.active_req.method.as_str(), .CycleMethod, tui.ButtonOptions {
                         foreground: method_color(s.active_req.method),
-                        background: tui.Color.hex(COL_WELL),
+                        background: ui.tokens.PackedColor.hex(COL_WELL),
                         bold: true,
                     })
                     v.text_untrusted(s.active_req.url, tui.TextOptions {
-                        foreground: tui.Color.hex(COL_TEXT),
+                        foreground: ui.tokens.PackedColor.hex(COL_TEXT),
                         width: .Fill,
                     })
                     v.button("send_btn", "SEND", .SendRequest, tui.ButtonOptions {
-                        foreground: tui.Color.hex(COL_TEXT),
-                        background: tui.Color.hex(COL_CRIMSON),
+                        foreground: ui.tokens.PackedColor.hex(COL_TEXT),
+                        background: ui.tokens.PackedColor.hex(COL_CRIMSON),
                         bold: true,
                     })
                     v.button("bench_btn", "BENCH 100x", .RunBench, tui.ButtonOptions {
-                        foreground: tui.Color.hex(COL_CRIMSON),
-                        background: tui.Color.hex(COL_WELL),
+                        foreground: ui.tokens.PackedColor.hex(COL_CRIMSON),
+                        background: ui.tokens.PackedColor.hex(COL_WELL),
                         bold: true,
                     })
                 }
@@ -366,24 +366,24 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
                     gap: 1u8,
                 }) { mut v =>
                     v.button("tab_body", "BODY", .SetTab { tab: .Body }, tui.ButtonOptions {
-                        foreground: if s.active_tab == .Body { tui.Color.hex(COL_TEXT) } else { tui.Color.hex(COL_MUTED) },
-                        background: if s.active_tab == .Body { tui.Color.hex(COL_CRIMSON) } else { tui.Color.hex(COL_WELL) },
+                        foreground: if s.active_tab == .Body { ui.tokens.PackedColor.hex(COL_TEXT) } else { ui.tokens.PackedColor.hex(COL_MUTED) },
+                        background: if s.active_tab == .Body { ui.tokens.PackedColor.hex(COL_CRIMSON) } else { ui.tokens.PackedColor.hex(COL_WELL) },
                     })
                     v.button("tab_shape", "SHAPE", .SetTab { tab: .Shape }, tui.ButtonOptions {
-                        foreground: if s.active_tab == .Shape { tui.Color.hex(COL_TEXT) } else { tui.Color.hex(COL_MUTED) },
-                        background: if s.active_tab == .Shape { tui.Color.hex(COL_CRIMSON) } else { tui.Color.hex(COL_WELL) },
+                        foreground: if s.active_tab == .Shape { ui.tokens.PackedColor.hex(COL_TEXT) } else { ui.tokens.PackedColor.hex(COL_MUTED) },
+                        background: if s.active_tab == .Shape { ui.tokens.PackedColor.hex(COL_CRIMSON) } else { ui.tokens.PackedColor.hex(COL_WELL) },
                     })
                     v.button("tab_headers", "HEADERS", .SetTab { tab: .Headers }, tui.ButtonOptions {
-                        foreground: if s.active_tab == .Headers { tui.Color.hex(COL_TEXT) } else { tui.Color.hex(COL_MUTED) },
-                        background: if s.active_tab == .Headers { tui.Color.hex(COL_CRIMSON) } else { tui.Color.hex(COL_WELL) },
+                        foreground: if s.active_tab == .Headers { ui.tokens.PackedColor.hex(COL_TEXT) } else { ui.tokens.PackedColor.hex(COL_MUTED) },
+                        background: if s.active_tab == .Headers { ui.tokens.PackedColor.hex(COL_CRIMSON) } else { ui.tokens.PackedColor.hex(COL_WELL) },
                     })
                     v.button("tab_bench", "BENCH", .SetTab { tab: .Bench }, tui.ButtonOptions {
-                        foreground: if s.active_tab == .Bench { tui.Color.hex(COL_TEXT) } else { tui.Color.hex(COL_MUTED) },
-                        background: if s.active_tab == .Bench { tui.Color.hex(COL_CRIMSON) } else { tui.Color.hex(COL_WELL) },
+                        foreground: if s.active_tab == .Bench { ui.tokens.PackedColor.hex(COL_TEXT) } else { ui.tokens.PackedColor.hex(COL_MUTED) },
+                        background: if s.active_tab == .Bench { ui.tokens.PackedColor.hex(COL_CRIMSON) } else { ui.tokens.PackedColor.hex(COL_WELL) },
                     })
                     v.button("tab_curl", "cURL", .SetTab { tab: .Curl }, tui.ButtonOptions {
-                        foreground: if s.active_tab == .Curl { tui.Color.hex(COL_TEXT) } else { tui.Color.hex(COL_MUTED) },
-                        background: if s.active_tab == .Curl { tui.Color.hex(COL_CRIMSON) } else { tui.Color.hex(COL_WELL) },
+                        foreground: if s.active_tab == .Curl { ui.tokens.PackedColor.hex(COL_TEXT) } else { ui.tokens.PackedColor.hex(COL_MUTED) },
+                        background: if s.active_tab == .Curl { ui.tokens.PackedColor.hex(COL_CRIMSON) } else { ui.tokens.PackedColor.hex(COL_WELL) },
                     })
                 }
 
@@ -391,21 +391,21 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
                 v.col(tui.Box {
                     width: .Fill,
                     height: .Fill,
-                    background: tui.Color.hex(COL_WELL),
+                    background: ui.tokens.PackedColor.hex(COL_WELL),
                     border: .Single,
-                    border_color: tui.Color.hex(COL_BORDER),
+                    border_color: ui.tokens.PackedColor.hex(COL_BORDER),
                 }) { mut v =>
                     match s.active_tab {
                         .Body => {
                             if s.last_response is .Some(_) {
                                 for line in s.body_lines {
                                     v.text_untrusted(line, tui.TextOptions {
-                                        foreground: tui.Color.hex(COL_TEXT),
+                                        foreground: ui.tokens.PackedColor.hex(COL_TEXT),
                                     })
                                 }
                             } else {
                                 v.text("No response yet. Click SEND or press Enter.", tui.TextOptions {
-                                    foreground: tui.Color.hex(COL_MUTED),
+                                    foreground: ui.tokens.PackedColor.hex(COL_MUTED),
                                 })
                             }
                         }
@@ -413,12 +413,12 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
                             if s.last_shape.len() > 0u64 {
                                 for line in s.last_shape.lines() {
                                     v.text_untrusted(line, tui.TextOptions {
-                                        foreground: tui.Color.hex(COL_TEXT),
+                                        foreground: ui.tokens.PackedColor.hex(COL_TEXT),
                                     })
                                 }
                             } else {
                                 v.text("Send a JSON request to extract its zero-DOM schema shape.", tui.TextOptions {
-                                    foreground: tui.Color.hex(COL_MUTED),
+                                    foreground: ui.tokens.PackedColor.hex(COL_MUTED),
                                 })
                             }
                         }
@@ -426,12 +426,12 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
                             if s.last_response is .Some(resp) {
                                 for h in resp.headers {
                                     v.text_untrusted("${h.name}: ${h.value}", tui.TextOptions {
-                                        foreground: tui.Color.hex(COL_TEXT),
+                                        foreground: ui.tokens.PackedColor.hex(COL_TEXT),
                                     })
                                 }
                             } else {
                                 v.text("No headers yet.", tui.TextOptions {
-                                    foreground: tui.Color.hex(COL_MUTED),
+                                    foreground: ui.tokens.PackedColor.hex(COL_MUTED),
                                 })
                             }
                         }
@@ -440,19 +440,19 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
                                 let rendered = coagula.core.render_bench_report(report, false)
                                 for line in rendered.lines() {
                                     v.text_untrusted(line, tui.TextOptions {
-                                        foreground: tui.Color.hex(COL_TEXT),
+                                        foreground: ui.tokens.PackedColor.hex(COL_TEXT),
                                     })
                                 }
                             } else {
                                 v.text("Click BENCH 100x to run a concurrent Blood load test.", tui.TextOptions {
-                                    foreground: tui.Color.hex(COL_MUTED),
+                                    foreground: ui.tokens.PackedColor.hex(COL_MUTED),
                                 })
                             }
                         }
                         .Curl => {
                             let cmd = coagula.core.to_curl(sendable(s))
                             v.text_untrusted(cmd, tui.TextOptions {
-                                foreground: tui.Color.hex(COL_INFO),
+                                foreground: ui.tokens.PackedColor.hex(COL_INFO),
                                 wrap: true,
                             })
                         }
@@ -465,13 +465,13 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
         v.row(tui.Box {
             width: .Fill,
             height: .Fixed(1u16),
-            background: tui.Color.hex(COL_SURFACE),
+            background: ui.tokens.PackedColor.hex(COL_SURFACE),
             gap: 2u8,
         }) { mut v =>
             let st_col = if s.last_response is .Some(resp) {
                 status_color(resp.status)
             } else {
-                tui.Color.hex(COL_CRIMSON)
+                ui.tokens.PackedColor.hex(COL_CRIMSON)
             }
             v.text_untrusted(" ${s.status_line}", tui.TextOptions {
                 foreground: st_col,
@@ -479,7 +479,7 @@ pub fn draw_workbench(mut s: WorkbenchState, mut v: tui.View<WorkbenchMsg>) {
             })
             if s.secrets_redacted > 0u64 {
                 v.text("[${s.secrets_redacted} SECRETS REDACTED]", tui.TextOptions {
-                    foreground: tui.Color.hex(COL_OK),
+                    foreground: ui.tokens.PackedColor.hex(COL_OK),
                 })
             }
         }

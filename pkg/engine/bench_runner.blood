@@ -289,6 +289,25 @@ priv fn find_body_index(bodies: [OpenBodyEntry], slot: u32) -> Option<u64> {
     .None
 }
 
+priv fn close_body(
+    mut core: http.ClientReactorCore,
+    move handle: http.BodyHandle,
+    mode: http.ClientReactorCore.CloseMode,
+    now_ns: u64,
+    mut why: str,
+) needs {
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    try {
+        let _ = core.submit_close(move handle, mode, now_ns)?
+    } catch {
+        e => note_failure(mut why, client_error_reason(e))
+    }
+}
+
 priv fn run_reactor_shard(
     base_req: http.ClientRequest,
     raw_addrs: Vec<str>,
@@ -352,18 +371,24 @@ priv fn run_reactor_shard(
                 match move prep_res {
                     .Ok(prep) => {
                         let t0 = std.perf.now_ns()
-                        let ticket = core.submit_open(move prep, now_ns)
-                        let idx = ticket.slot.to_u64()
-                        ensure_slot(mut slots, idx)
-                        slots[idx] = SlotMeta {
-                            active: true,
-                            gen: ticket.gen,
-                            t0_ns: t0,
-                            status: 0u16,
-                            bytes: 0u64,
-                            retried_stale: false,
+                        try {
+                            let ticket = core.submit_open(move prep, now_ns)?
+                            let idx = ticket.slot.to_u64()
+                            ensure_slot(mut slots, idx)
+                            slots[idx] = SlotMeta {
+                                active: true,
+                                gen: ticket.gen,
+                                t0_ns: t0,
+                                status: 0u16,
+                                bytes: 0u64,
+                                retried_stale: false,
+                            }
+                            in_flight += 1u64
+                        } catch {
+                            e => {
+                                note_failure(mut why, client_error_reason(e))
+                            }
                         }
-                        in_flight += 1u64
                     }
                     .Err(e) => {
                         note_failure(mut why, client_error_reason(e))
@@ -400,15 +425,21 @@ priv fn run_reactor_shard(
                     let idx = slot.to_u64()
                     ensure_slot(mut slots, idx)
                     slots[idx].status = status
-                    match core.submit_read(body, 65536u64, batch_now_ns) {
-                        .Ok(_) => {
-                            bodies.push(OpenBodyEntry { slot, handle: move body })
+                    let read_ok = try {
+                        core.submit_read(body, 65536u64, batch_now_ns)?
+                        true
+                    } catch {
+                        e => {
+                            note_failure(mut why, client_error_reason(e))
+                            false
                         }
-                        .Err(_) => {
-                            let _ = core.submit_close(move body, true, batch_now_ns)
-                            slots[idx].active = false
-                            if in_flight > 0u64 { in_flight -= 1u64 }
-                        }
+                    }
+                    if read_ok {
+                        bodies.push(OpenBodyEntry { slot, handle: move body })
+                    } else {
+                        close_body(mut core, move body, .Abort, batch_now_ns, mut why)
+                        slots[idx].active = false
+                        if in_flight > 0u64 { in_flight -= 1u64 }
                     }
                 }
                 .ReadDone { slot, gen: _, chunk } => {
@@ -425,22 +456,28 @@ priv fn run_reactor_shard(
                             bytes: slots[idx].bytes,
                         })
                         if take_body_for_slot(mut bodies, slot) is .Some(body) {
-                            let _ = core.submit_close(move body, false, batch_now_ns)
+                            close_body(mut core, move body, .Graceful, batch_now_ns, mut why)
                         }
                         slots[idx].active = false
                         if in_flight > 0u64 { in_flight -= 1u64 }
                     } else {
                         let bidx_opt = find_body_index(bodies.view_of(), slot)
                         if bidx_opt is .Some(bidx) {
-                            match core.submit_read(bodies[bidx].handle, 65536u64, batch_now_ns) {
-                                .Ok(_) => ()
-                                .Err(_) => {
-                                    if take_body_for_slot(mut bodies, slot) is .Some(body) {
-                                        let _ = core.submit_close(move body, true, batch_now_ns)
-                                    }
-                                    slots[idx].active = false
-                                    if in_flight > 0u64 { in_flight -= 1u64 }
+                            let read_ok = try {
+                                core.submit_read(bodies[bidx].handle, 65536u64, batch_now_ns)?
+                                true
+                            } catch {
+                                e => {
+                                    note_failure(mut why, client_error_reason(e))
+                                    false
                                 }
+                            }
+                            if !read_ok {
+                                if take_body_for_slot(mut bodies, slot) is .Some(body) {
+                                    close_body(mut core, move body, .Abort, batch_now_ns, mut why)
+                                }
+                                slots[idx].active = false
+                                if in_flight > 0u64 { in_flight -= 1u64 }
                             }
                         }
                     }
@@ -458,16 +495,23 @@ priv fn run_reactor_shard(
                             .Ok(prep) => {
                                 let t0 = slots[idx].t0_ns
                                 slots[idx].active = false
-                                let ticket = core.submit_open(move prep, batch_now_ns)
-                                let nidx = ticket.slot.to_u64()
-                                ensure_slot(mut slots, nidx)
-                                slots[nidx] = SlotMeta {
-                                    active: true,
-                                    gen: ticket.gen,
-                                    t0_ns: t0,
-                                    status: 0u16,
-                                    bytes: 0u64,
-                                    retried_stale: true,
+                                try {
+                                    let ticket = core.submit_open(move prep, batch_now_ns)?
+                                    let nidx = ticket.slot.to_u64()
+                                    ensure_slot(mut slots, nidx)
+                                    slots[nidx] = SlotMeta {
+                                        active: true,
+                                        gen: ticket.gen,
+                                        t0_ns: t0,
+                                        status: 0u16,
+                                        bytes: 0u64,
+                                        retried_stale: true,
+                                    }
+                                } catch {
+                                    e => {
+                                        note_failure(mut why, client_error_reason(e))
+                                        if in_flight > 0u64 { in_flight -= 1u64 }
+                                    }
                                 }
                             }
                             .Err(e) => {
@@ -487,7 +531,7 @@ priv fn run_reactor_shard(
                     let idx = slot.to_u64()
                     ensure_slot(mut slots, idx)
                     if take_body_for_slot(mut bodies, slot) is .Some(body) {
-                        let _ = core.submit_close(move body, true, batch_now_ns)
+                        close_body(mut core, move body, .Abort, batch_now_ns, mut why)
                     }
                     slots[idx].active = false
                     if in_flight > 0u64 { in_flight -= 1u64 }
@@ -501,7 +545,7 @@ priv fn run_reactor_shard(
     let close_now_ns = std.sys.Clock.now()
     for e in move bodies {
         let OpenBodyEntry { slot: _, handle } = move e
-        let _ = core.submit_close(move handle, true, close_now_ns)
+        close_body(mut core, move handle, .Abort, close_now_ns, mut why)
     }
     core.shutdown()
     local.why = why
