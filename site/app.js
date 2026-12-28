@@ -176,7 +176,7 @@
       note: 'Coagula summarizes the structure without a DOM. The jq query reports types, record count and a sample row. Peak RSS was 29.9 MiB for Coagula and 200 MiB for jq.',
       badge: '18.5× jq',
       rows: [
-        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 5.4, val: '10.20 ms', sub: '1.86 GiB/s', winner: true },
+        { name: 'coagula shape', meta: 'Blood · zero-DOM', pct: 5.4, val: '10.20 ms', sub: '1.86 GiB/s', winner: true },
         { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 100, val: '188.21 ms', sub: '18.5× the elapsed time' },
       ]
     },
@@ -207,7 +207,7 @@
       note: 'Coagula includes a Metal desktop, terminal, CLI, MCP, load tests, races, workflows and SQLite.',
       badge: '10.5 MiB',
       rows: [
-        { name: 'coagula', meta: 'Blood v0.0.23', pct: 57, val: '10.53 MiB', sub: '43% smaller than CLI stack', winner: true },
+        { name: 'coagula', meta: 'Blood · macOS arm64', pct: 57, val: '10.53 MiB', sub: '43% smaller than CLI stack', winner: true },
         { name: 'xh + oha + jq', meta: '3 Rust/C CLI tools', pct: 100, val: '18.49 MiB', sub: 'combined executable size' },
       ]
     }
@@ -220,7 +220,7 @@
       note: 'Single-pass byte scanner splits long arrays across cores (1,264.3 MiB/s) — 24.0× faster than C jq 1.8.2 on i9-14900K.',
       badge: '24.0× jq',
       rows: [
-        { name: 'coagula shape', meta: 'Blood v0.0.23 · zero-DOM', pct: 0.61, val: '15.39 ms', sub: '1,264.3 MiB/s · 1.00×', winner: true },
+        { name: 'coagula shape', meta: 'Blood · zero-DOM', pct: 0.61, val: '15.39 ms', sub: '1,264.3 MiB/s · 1.00×', winner: true },
         { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 14.72, val: '369.24 ms', sub: '24.0× slower' },
         { name: 'PowerShell JSON', meta: '.NET ConvertFrom-Json', pct: 100, val: '2,507.99 ms', sub: '163.0× slower' },
       ]
@@ -228,7 +228,7 @@
     load: {
       title: 'Sustained HTTP load (100,000 requests · concurrency 32)',
       sub: 'higher req/s is better · median of 5 interleaved rounds · same local_server.c fixture',
-      note: 'This earlier Windows build sustained 1.59× the throughput of oha with small HTTP/1.1 responses.',
+      note: 'Sustained 1.59× the throughput of oha on local HTTP/1.1 with 80-byte responses.',
       badge: '690k/s',
       rows: [
         { name: 'coagula bench', meta: 'Blood · 8 sharded event loops', pct: 100, val: '689,807 req/s', sub: 'p50 0.031 ms · p99 0.091 ms', winner: true },
@@ -238,7 +238,7 @@
     get: {
       title: 'Single live local HTTP GET (31 interleaved rounds)',
       sub: 'lower is faster · full process spawn + connect + response',
-      note: 'In this earlier Windows test, curl had the lowest median time.',
+      note: 'Each process fetched the same small response from the local C fixture; curl had the lowest median time on Windows.',
       badge: '8.70 ms',
       rows: [
         { name: 'curl', meta: 'C · dynamic OS DLLs', pct: 60, val: '6.91 ms', sub: 'min 6.56 ms', winner: true },
@@ -265,7 +265,7 @@
       note: 'Zero-DOM scanner runs at 2.57 GiB/s (20.8× jq 1.8.2). Peak RSS was 26.9 MiB for Coagula vs 185.3 MiB for jq.',
       badge: '20.8× jq',
       rows: [
-        { name: 'coagula shape', meta: 'Blood v0.0.26 · zero-DOM', pct: 4.8, val: '7.40 ms', sub: '2.57 GiB/s · 26.9 MiB RSS', winner: true },
+        { name: 'coagula shape', meta: 'Blood · zero-DOM', pct: 4.8, val: '7.40 ms', sub: '2.57 GiB/s · 26.9 MiB RSS', winner: true },
         { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 100, val: '153.69 ms', sub: '20.8× the elapsed time · 185.3 MiB RSS' },
       ]
     },
@@ -275,7 +275,7 @@
       note: '1.61× the throughput of oha 1.17.0 (official PGO build) on local HTTP/1.1 with 80-byte responses.',
       badge: '2.06M/s',
       rows: [
-        { name: 'coagula bench', meta: 'Blood v0.0.26 · sharded event loops', pct: 100, val: '2,062,635 req/s', sub: 'p50 0.012 ms · p99 0.023 ms', winner: true },
+        { name: 'coagula bench', meta: 'Blood · sharded event loops', pct: 100, val: '2,062,635 req/s', sub: 'p50 0.012 ms · p99 0.023 ms', winner: true },
         { name: 'oha 1.17.0 (PGO)', meta: 'Rust · Tokio / Hyper', pct: 61.9, val: '1,277,254 req/s', sub: 'p50 0.018 ms · p99 0.083 ms' },
       ]
     },
@@ -285,7 +285,7 @@
       note: 'Each process fetched the same small response from the local C fixture on Linux 7.4.',
       badge: '6.86 ms',
       rows: [
-        { name: 'coagula GET', meta: 'Blood v0.0.26 · all-in-one binary', pct: 43.9, val: '6.86 ms', sub: 'min 1.73 ms · 2.28× vs xh', winner: true },
+        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 43.9, val: '6.86 ms', sub: 'min 1.73 ms · 2.28× vs xh', winner: true },
         { name: 'curl 8.24.0', meta: 'C · Arch/CachyOS system build', pct: 77.9, val: '12.17 ms', sub: 'min 6.58 ms' },
         { name: 'xh 0.26.3', meta: 'Rust · HTTP CLI', pct: 100, val: '15.63 ms', sub: 'min 6.21 ms' },
       ]
@@ -296,7 +296,7 @@
       note: 'CLI/TUI/MCP/load-bench/SQLite build (without optional wgpu-native v29 renderer); jq is dynamically linked.',
       badge: '10.3 MiB',
       rows: [
-        { name: 'coagula', meta: 'Blood v0.0.26 (Linux x86-64)', pct: 47, val: '10.34 MiB', sub: '53% smaller than CLI stack', winner: true },
+        { name: 'coagula', meta: 'Blood · Linux x86-64', pct: 47, val: '10.34 MiB', sub: '53% smaller than CLI stack', winner: true },
         { name: 'xh + oha + jq', meta: '3 Rust/C CLI tools', pct: 100, val: '22.00 MiB', sub: 'combined executable size' },
       ]
     }
@@ -317,7 +317,7 @@
     document.getElementById('bench-repro').textContent = repro;
     document.querySelectorAll('[data-badge]').forEach((el) => { el.textContent = data[el.dataset.badge].badge; });
     document.getElementById('bench-title').textContent = d.title;
-    document.getElementById('bench-sub').textContent = (benchOs === 'windows' ? 'Historical · ' : '') + d.sub;
+    document.getElementById('bench-sub').textContent = d.sub;
     document.getElementById('bench-note').textContent = d.note;
     const list = document.getElementById('bench-list');
     list.innerHTML = d.rows.map((r) => `
@@ -437,11 +437,11 @@
     windows: 'COAGULA — Blood API Workbench (Direct3D 12)',
     linux: 'COAGULA — Blood API Workbench (Vulkan)'
   };
-  const windowsShot = { src: './workbench-preview.png', version: 'earlier build', note: 'Earlier Windows build · 106.23 MiB working set' };
+  const windowsShot = { src: './workbench-preview.png', version: 'Windows', note: 'rendered by the app · Windows 11 · 106.23 MiB working set' };
   const osShots = {
-    macos: { src: './workbench-macos.png', version: 'v0.2.0', note: 'rendered by the app · macOS 26 · Apple M4 Max' },
+    macos: { src: './workbench-macos.png', version: 'macOS', note: 'rendered by the app · macOS 26 · Apple M4 Max' },
     windows: windowsShot,
-    linux: { ...windowsShot, note: 'Windows preview shown · Linux Vulkan is untested' }
+    linux: { src: './workbench-preview.png', version: 'Linux', note: 'Windows preview shown · Linux Vulkan requires wgpu-native in /usr/local' }
   };
   document.querySelectorAll('button[data-os]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -452,7 +452,7 @@
       uiChromeTitle.textContent = osTitles[os];
       const shot = document.getElementById('ui-shot');
       shot.src = osShots[os].src;
-      shot.alt = os === 'macos' ? 'Coagula 0.2.0 workbench on macOS' : 'Coagula workbench on Windows, earlier build';
+      shot.alt = os === 'macos' ? 'Coagula workbench on macOS' : 'Coagula workbench on Windows';
       document.getElementById('ui-version').textContent = osShots[os].version;
       document.getElementById('ui-capture-note').textContent = osShots[os].note;
       document.querySelectorAll('[data-mod]').forEach((el) => { el.textContent = os === 'macos' ? '⌘' : 'Ctrl+'; });

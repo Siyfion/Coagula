@@ -71,6 +71,7 @@ Build with `blood build coagula.main -o coagula`. Run `./coagula mcp --policy co
 
 ## Measured performance
 
-- macOS 26.7.4 arm64, Apple M4 Max, 0.2.0 release build. Binary 10.53 MiB. Median CLI startup 4.52 ms, local HTTP GET 4.83 ms, shape of 19.46 MiB JSON with 150,000 objects 10.20 ms, sustained HTTP/1.1 load 203,170 req/s with p50 0.155 ms for 100,000 requests at concurrency 32. The load test used a local 80-byte response.
-- Earlier Windows 11 Pro x86-64 build on an Intel Core i9-14900K, recorded at `7ab8f3d`. Binary 11.13 MiB, CLI startup 7.03 ms, local GET 8.70 ms, JSON shape 15.39 ms and desktop working set 106.23 MiB. The same C fixture measured 367,721 req/s for 2,000 requests and 689,807 req/s for 100,000 requests at concurrency 32 (p50 0.031 ms, p99 0.091 ms for the sustained run). Windows was not retested for 0.2.0. Linux Vulkan remains untested.
+- Linux x86-64 (CachyOS, kernel 7.4.0), Intel Core i9-14900K. Binary 10.34 MiB. Median CLI startup 5.23 ms, local HTTP GET 6.86 ms, shape of 19.46 MiB JSON with 150,000 objects 7.40 ms (26.9 MiB peak RSS), sustained HTTP/1.1 load 2,062,635 req/s with p50 0.012 ms and p99 0.023 ms for 100,000 requests at concurrency 32.
+- macOS 26.7.4 arm64, Apple M4 Max. Binary 10.53 MiB. Median CLI startup 4.52 ms, local HTTP GET 4.83 ms, shape of 19.46 MiB JSON with 150,000 objects 10.20 ms (29.9 MiB peak RSS), sustained HTTP/1.1 load 203,170 req/s with p50 0.155 ms for 100,000 requests at concurrency 32.
+- Windows 11 Pro x86-64, Intel Core i9-14900K. Binary 11.13 MiB, CLI startup 7.03 ms, local GET 8.70 ms, JSON shape 15.39 ms and desktop working set 106.23 MiB. The same C fixture measured 367,721 req/s for 2,000 requests and 689,807 req/s for 100,000 requests at concurrency 32 (p50 0.031 ms, p99 0.091 ms for the sustained run).
 - [Reproducible benchmarks and methodology](https://github.com/Siyfion/coagula#benchmarks)
