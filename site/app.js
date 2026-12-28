@@ -441,7 +441,7 @@
   const osShots = {
     macos: { src: './workbench-macos.png', version: 'macOS', note: 'rendered by the app · macOS 26 · Apple M4 Max' },
     windows: windowsShot,
-    linux: { src: './workbench-preview.png', version: 'Linux', note: 'Windows preview shown · Linux Vulkan requires wgpu-native in /usr/local' }
+    linux: { src: './workbench-linux.png', version: 'Linux', note: 'rendered by the app · CachyOS Linux (Wayland / Vulkan) · RTX 4080' }
   };
   document.querySelectorAll('button[data-os]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -452,7 +452,9 @@
       uiChromeTitle.textContent = osTitles[os];
       const shot = document.getElementById('ui-shot');
       shot.src = osShots[os].src;
-      shot.alt = os === 'macos' ? 'Coagula workbench on macOS' : 'Coagula workbench on Windows';
+      shot.alt = os === 'macos'
+        ? 'Coagula workbench on macOS'
+        : (os === 'linux' ? 'Coagula workbench on Linux (Vulkan)' : 'Coagula workbench on Windows');
       document.getElementById('ui-version').textContent = osShots[os].version;
       document.getElementById('ui-capture-note').textContent = osShots[os].note;
       document.querySelectorAll('[data-mod]').forEach((el) => { el.textContent = os === 'macos' ? '⌘' : 'Ctrl+'; });
