@@ -1,3 +1,0 @@
-namespace coagula.ui
-
-pub const UI_NAME: str = "coagula.ui"

@@ -3,7 +3,14 @@ namespace coagula
 test "cli help_text renders brand header" {
     let txt = help_text(false)
     assert txt.contains("COAGULA")
+    assert txt.contains("API Runtime for AI Agents")
     assert txt.contains("MCP Server")
+}
+
+test "cli catalog_tools_json exposes core profile without write tools" {
+    let core_json = coagula.mcp.catalog_tools_json(.Core)?
+    assert core_json.contains("coagula_get")
+    assert !core_json.contains("coagula_save_request")
 }
 
 test "machine output caps the UTF-8 payload and keeps a valid envelope" {

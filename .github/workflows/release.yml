@@ -69,6 +69,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - target: linux-x86_64
+            os: ubuntu-latest
+            asset: blood-0.0.26-linux-x86_64.tar.gz
+            sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+            ext: tar.gz
+            bin: coagula
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            asset: blood-0.0.26-linux-arm64.tar.gz
+            sha256: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
+            ext: tar.gz
+            bin: coagula
           - target: macos-arm64
             os: macos-latest
             asset: blood-0.0.26-macos-arm64.tar.gz
@@ -81,19 +93,22 @@ jobs:
             sha256: 99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb
             ext: zip
             bin: coagula.exe
-          # Note: linux-x86_64 can be added once Linux Vulkan is validated.
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install Blood v${{ env.BLOOD_VERSION }} (macOS)
-        if: runner.os == 'macOS'
+      - name: Install Blood v${{ env.BLOOD_VERSION }} (Linux/macOS)
+        if: runner.os == 'macOS' || runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${{ matrix.asset }}"
           curl -fsSL "$URL" -o "${RUNNER_TEMP}/${{ matrix.asset }}"
-          echo "${{ matrix.sha256 }}  ${RUNNER_TEMP}/${{ matrix.asset }}" | shasum -a 256 -c -
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            echo "${{ matrix.sha256 }}  ${RUNNER_TEMP}/${{ matrix.asset }}" | shasum -a 256 -c -
+          else
+            echo "${{ matrix.sha256 }}  ${RUNNER_TEMP}/${{ matrix.asset }}" | sha256sum -c -
+          fi
           mkdir -p "${RUNNER_TEMP}/blood"
           tar -xzf "${RUNNER_TEMP}/${{ matrix.asset }}" -C "${RUNNER_TEMP}/blood"
           BLOOD_BIN="$(find "${RUNNER_TEMP}/blood" -type f -name blood | head -n1)"
@@ -153,14 +168,33 @@ jobs:
             exit 1
           fi
 
-      - name: Package release archive (macOS)
-        if: runner.os == 'macOS'
+      - name: Smoke test headless CLI and MCP (Linux/macOS)
+        if: runner.os == 'macOS' || runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="./stage/${{ matrix.bin }}"
+          TOOLS_OUT="$("$BIN" tools --profile core --json)"
+          echo "$TOOLS_OUT" | grep -q "coagula_get"
+          MCP_OUT="$(printf '%s\n%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+            | "$BIN" mcp --read-only)"
+          echo "$MCP_OUT" | grep -q "coagula_get"
+          if echo "$MCP_OUT" | grep -q "coagula_save_request"; then
+            echo "::error::read-only MCP exposed coagula_save_request"
+            exit 1
+          fi
+
+      - name: Package release archive (Linux/macOS)
+        if: runner.os == 'macOS' || runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           PKG_NAME="coagula-${{ needs.verify-version.outputs.tag }}-${{ matrix.target }}"
           mkdir -p "pkg-out/${PKG_NAME}" dist
-          cp "stage/${{ matrix.bin }}" README.md LICENSE coagula-policy.example.toml mcp.example.json "pkg-out/${PKG_NAME}/"
+          cp "stage/${{ matrix.bin }}" README.md ROADMAP.md SKILL.md LICENSE coagula-policy.example.toml mcp.example.json "pkg-out/${PKG_NAME}/"
           cp -R collections "pkg-out/${PKG_NAME}/"
           tar -czf "dist/${PKG_NAME}.tar.gz" -C pkg-out "${PKG_NAME}"
 
@@ -172,7 +206,7 @@ jobs:
           $pkgName = "coagula-${{ needs.verify-version.outputs.tag }}-${{ matrix.target }}"
           $stageDir = Join-Path "pkg-out" $pkgName
           New-Item -ItemType Directory -Force -Path $stageDir, "dist" | Out-Null
-          Copy-Item "stage/${{ matrix.bin }}", "README.md", "LICENSE", "coagula-policy.example.toml", "mcp.example.json" -Destination $stageDir
+          Copy-Item "stage/${{ matrix.bin }}", "README.md", "ROADMAP.md", "SKILL.md", "LICENSE", "coagula-policy.example.toml", "mcp.example.json" -Destination $stageDir
           Copy-Item "collections" -Destination $stageDir -Recurse
           Compress-Archive -Path $stageDir -DestinationPath "dist/$pkgName.zip" -Force
 
