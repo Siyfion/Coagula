@@ -205,6 +205,12 @@ priv fn write_workflow(mut out: std.bytes.Bytes, wf: WorkflowSpec) {
         if st.max_retries > 0u64 {
             write_int_field(mut out, "max_retries", st.max_retries)
         }
+        if st.assert_no_graphql_errors {
+            out.push_str("assert_no_graphql_errors = true\n")
+        }
+        if st.allow_unsafe_retries {
+            out.push_str("allow_unsafe_retries = true\n")
+        }
         write_scoped_headers(mut out, "workflow.step", st.headers.view_of())
         if st.extract.len() > 0u64 {
             out.push_str("[workflow.step.extract]\n")

@@ -347,3 +347,58 @@ test "wire_must_close ignores Connection-* custom headers" {
     assert !wire_must_close("Connection-Id: close-123\r\nContent-Length: 2\r\n", 1u8)
     assert wire_must_close("Connection: close\r\nContent-Length: 2\r\n", 1u8)
 }
+
+test "workflow marks uncertain POST transport errors without retry, retries safe GET, and reports evicted cache" {
+    let rcfg = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, std.tasks.PoolTasks, http.HostLookup = http.DnsLookup, http.Client.Reactor(rcfg) } {
+        let post_wf = coagula.core.WorkflowSpec {
+            name: "uncertain_post",
+            steps: [coagula.core.WorkflowStep {
+                name: "submit",
+                method: "POST",
+                url: "http://127.0.0.1:1/orders",
+                max_retries: 2u64,
+            }],
+        }
+        let post_rep = run_workflow(post_wf, .None, coagula.core.Environment.new("t"), coagula.core.EgressPolicy.local_dev())
+        assert !post_rep.passed
+        assert post_rep.steps[0].attempts == 1u64
+        assert post_rep.steps[0].execution == "uncertain"
+        assert !post_rep.steps[0].retry_request
+        assert post_rep.steps[0].next_action == "reconcile_before_retry"
+
+        let get_wf = coagula.core.WorkflowSpec {
+            name: "retry_get",
+            steps: [coagula.core.WorkflowStep {
+                name: "fetch",
+                method: "GET",
+                url: "http://127.0.0.1:1/orders",
+                max_retries: 2u64,
+            }],
+        }
+        let get_rep = run_workflow(get_wf, .None, coagula.core.Environment.new("t"), coagula.core.EgressPolicy.local_dev())
+        assert !get_rep.passed
+        assert get_rep.steps[0].attempts == 3u64
+        assert get_rep.steps[0].execution == "transport_error"
+        assert !get_rep.steps[0].retry_request
+
+        // Evicted cached response_id fails with cache_missing and never sends.
+        let cache = ResponseCache.new(1u64, 1024u64)
+        let first_id = cache.store(coagula.core.ResponseData { status: 200u16, url: "http://local/1", size_bytes: 2u64, body: std.bytes.of_str("{}") })
+        let _ = cache.store(coagula.core.ResponseData { status: 200u16, url: "http://local/2", size_bytes: 2u64, body: std.bytes.of_str("{}") })
+        let evict_wf = coagula.core.WorkflowSpec {
+            name: "evicted",
+            steps: [coagula.core.WorkflowStep {
+                name: "resume",
+                from_response_id: first_id,
+            }],
+        }
+        let evict_rep = run_workflow_with_cache(evict_wf, .None, coagula.core.Environment.new("t"), coagula.core.EgressPolicy.local_dev(), mut cache)
+        assert !evict_rep.passed
+        assert evict_rep.steps[0].attempts == 0u64
+        assert evict_rep.steps[0].execution == "cache_missing"
+        assert !evict_rep.steps[0].retry_request
+        assert evict_rep.steps[0].next_action == "missing_cached_response"
+        assert evict_rep.steps[0].error.contains("evicted")
+    }
+}
