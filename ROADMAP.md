@@ -1,7 +1,7 @@
 # Coagula — Agent-First Roadmap
 
 **Positioning:** **Coagula — the API runtime for AI agents.**  
-**Status:** Active roadmap, grounded in `v0.2.2` (`bbb46fa`) and Blood `0.0.26`.  
+**Status:** Active roadmap, grounded in `v0.3.0` and Blood `0.0.26`. Milestone 1 (`v0.3`) is complete.  
 **Thesis:** *Give an agent an unfamiliar API. It should be able to discover the right operation, call it once, recover from mistakes without repeating writes, stay inside your security policy, and leave behind something the next agent can reuse.*
 
 > **Security notice:** Blood's TLS and cryptography libraries are pre-alpha and unaudited. Target development, staging, CI, and authorized local services until an optional audited TLS backend lands. Redaction is heuristic — review history and cached responses before sharing them with a model.
@@ -30,7 +30,7 @@ Coagula `v0.2.2` ships ~15,372 lines of Blood across six packages (`core`, `engi
 | **MCP Server** | `pkg/mcp` (1,909 lines) | **Primary** | Primary agent runtime (compact shapes, `response_id` cache, host-bound secrets, write-back, policy). |
 | **CLI** | `pkg/cli` (1,265 lines) | **Primary** | Full parity with MCP, identical JSON output, non-TTY defaults, `SKILL.md` for CLI-first harnesses & CI. |
 | **Terminal UI** | `pkg/tui` (658 lines / ~4%) | **Keep & Repurpose (gated)** | Zero GPU deps; works over SSH alongside coding agents. Pivot from manual request editor into an **Agent Flight Recorder** (live traffic, policy denials, `response_id` inspection, replay saved repros). **Gate:** must prove everyday supervision value within two releases, or it gets removed too. |
-| **Desktop GPU GUI** | `pkg/ui` (3,178 lines / ~21%) | **Retire after `v0.2.2`** | Preserved at tag `v0.2.2` and a `desktop-archive` branch. Removed from `main` in `v0.3` once CLI/MCP collection write-back lands. Removes `wgpu-native` baggage (`anomalyco/blood#5959`, `#180`), unblocks prebuilt Linux binaries immediately, and cuts refactoring tax across `workspace.blood`. |
+| **Desktop GPU GUI** | `pkg/ui` (3,178 lines / ~21%) | **Retired in `v0.3.0`** | Preserved at tag `v0.2.2` and the `desktop-archive` branch. Removed from `main` in PR #21 (deps dropped 30 → 21, zero GPU/windowing deps). Unblocks prebuilt Linux `x86_64`/`arm64`, macOS `arm64`, and Windows `x86_64` binaries. |
 
 ---
 
@@ -54,63 +54,16 @@ Coagula `v0.2.2` ships ~15,372 lines of Blood across six packages (`core`, `engi
 
 ---
 
-### Milestone 1 — `v0.3`: The Headless Agent Runtime (Target: ~2 weeks)
+### Milestone 1 — `v0.3`: The Headless Agent Runtime (Completed)
 
-> **Exit criterion:** A single prebuilt headless Linux binary ships with zero GPU dependencies; an agent can discover, safely execute, recover from a bad extraction with **zero duplicate writes**, use host-bound secrets on every network tool, and persist verified requests to `.coag.toml`.
+> **Exit criterion (met):** A single prebuilt headless binary ships with zero GPU dependencies (`9.36 MiB` Linux x86-64 release binary, 30 → 21 deps); an agent can discover, safely execute, recover from a bad extraction with **zero duplicate writes**, use host-bound secrets on every network tool, and persist verified requests to `.coag.toml`.
 
-#### 1.1 Safe Workflow Recovery & GraphQL Error Separation (P0)
-- **Problem & Evidence:**
-  - In `pkg/engine/workflow_runner.blood:260-336`, when `step.max_retries > 0`, a failed `extract` or `assertion_failure` *after* HTTP 200 loops and re-executes `execute_with_env_and_policy`. A typo in a JSON path can create a duplicate `POST`.
-  - A workflow asserting only `assert_status = 200` passes even when a GraphQL response carries top-level `errors` and null `data`.
-- **Design:**
-  - Separate outcomes into distinct fields: `send`, `http_status`, `graphql_execution`, `extraction`, and `assertion`.
-  - Cache the scrubbed step response under a `response_id` (keeping `secret: true` extracts solely inside engine memory, never in the agent-visible cache).
-  - On extraction/assertion failure after a received response, return structured recovery (`retry_request: false`, `next_action: "inspect_cached_response"`) and let the agent resume from the next step with a corrected path without resending.
-  - Mark uncertain transport outcomes as uncertain — never auto-resend non-idempotent writes without an explicit idempotency guarantee.
-  - Expose GraphQL `errors` independently of HTTP 200 in workflow assertions.
-- **Done when:** A local fixture returning HTTP 200 `{"record_id":15}` with a deliberately wrong extract path and `max_retries = 1` observes **exactly 1 POST**. Correcting the path resumes offline. Cache eviction reports missing evidence rather than resending.
-
-#### 1.2 Secrets by Reference on Every Network Tool (P0)
-- **Problem & Evidence:** Only `coagula_run_saved` and `coagula_workflow_run` resolve secrets server-side. `coagula_request` (`pkg/mcp/server.blood:695`), `coagula_graphql` (`:1132`), `coagula_graphql_introspect` (`:1170`), `coagula_bench` (`:1014-1025`), `coagula_race` (`:1065-1069`), and `coagula_diff` (`pkg/engine/executor.blood:357`) run with an empty `Environment.new(...)`, forcing agents to paste literal tokens into tool arguments.
-- **Design:**
-  - Accept `file`, `request`, `env`, and `vars` on `graphql`, `introspect`, `bench`, `race`, and `diff` (`left_env` / `right_env`, each with its own secrets).
-  - Add an ad-hoc `auth: { secret, scheme }` reference (e.g., `bearer`) injected only when `[secrets]` in `coagula-policy.toml` authorizes that secret for the destination host.
-  - Reuse the `same_request_origin` guard (`pkg/mcp/server.blood:714-733`) so `vars` can never redirect a secret to a different origin.
-- **Done when:** An agent can introspect, query, bench, race, and diff an authenticated endpoint with zero credentials in any tool argument or result, and a secret bound to host A is refused for host B on every tool.
-
-#### 1.3 Agent Write-Back (`coagula_save_request`, `coagula_save_workflow`, CLI `save`) (P0)
-- **Problem & Evidence:** No MCP tool or CLI subcommand writes `.coag.toml`. `serialize_collection_toml` (`pkg/core/collection.blood:222`) is only persisted by the desktop UI (`pkg/ui/state.blood:766`). Removing `pkg/ui` requires CLI/MCP write-back first.
-- **Design:**
-  - Add `coagula_save_request` (from inline spec or `from_response_id`) and `coagula_save_workflow`, plus CLI `coagula save` equivalents.
-  - Guardrails: enforce `workspace_roots`, explicit policy opt-in (`allow_collection_writes`), atomic writes, deterministic key ordering for clean Git diffs, required `description`, and hard rejection of literal secrets (must use `env:VAR`).
-- **Done when:** Agent A saves a request, Agent B in a fresh session discovers and runs it via `coagula_list_collection` + `coagula_run_saved`, and the Git diff is minimal with zero secret literals.
-
-#### 1.4 Filtered Collection Discovery, GraphQL Fixes & `dry_run` (P0)
-- **Problem & Evidence:**
-  - `coagula_list_collection` (`pkg/mcp/server.blood:778-808`) dumps every entry unpaginated (78 entries in `public_apis.coag.toml` cost 3,909 tokens vs ~166 tokens filtered — a 95.8% reduction).
-  - `TYPE_QUERY` (`pkg/mcp/server.blood:1135`) only fetches 3 `ofType` levels for args/inputFields, truncating `[ID!]!`. `handle_introspect` (`:1156-1207`) always hits the network even when only `search` changes.
-  - HTTP `allowed_methods` breaks on GraphQL because both reads and destructive mutations use `POST`.
-- **Design:**
-  - Add `search`, `limit`, and `cursor` to `coagula_list_collection` (and CLI `list`).
-  - Fetch 7+ `ofType` levels, render compact SDL signatures (e.g., `project(fullPath: ID!): Project`), include deprecation metadata, and cache introspected schemas per endpoint (`refresh: true` to bypass).
-  - Add GraphQL policy controls: `allow_graphql_mutations = false`, operation allowlists, and query depth caps.
-  - Add `dry_run: true` on network tools returning the resolved request (secrets masked) plus the policy verdict without sending.
-- **Done when:** Searching `public_apis.coag.toml` for `gitlab` returns only the 3 matching entries offline; `[ID!]!` resolves its inner named type; a second `introspect` call sends zero network requests; mutations are blocked when `allow_graphql_mutations = false`.
-
-#### 1.5 Read-Only Exploration Tools & Slim MCP Profile (P1)
-- **Problem & Evidence:** `make_tool` (`pkg/mcp/server.blood:303-320`) registers `coagula_request`, `coagula_run_saved`, and `coagula_graphql` (`:325-405`) with `read_only = false, destructive = true` regardless of method, so harnesses that auto-approve read-only tools still prompt on every GET. The full 13-tool catalog costs ~2,946 tokens upfront.
-- **Design:**
-  - Add `coagula_get` (`GET`/`HEAD`/`OPTIONS` only) and `coagula_graphql_query` (rejects mutation documents), annotated `read_only = true, destructive = false`.
-  - Add `coagula mcp --read-only` (registers read tools only and clamps `allowed_methods`) and `coagula mcp --tools core|all` (slimming upfront catalog cost by ≥50%).
-- **Done when:** A harness auto-approving read-only tools explores APIs without prompting, while writes remain gated by both annotations and policy.
-
-#### 1.6 Headless Cut, Linux Release Binaries & CLI Parity (P0)
-- **Problem & Evidence:** `.github/workflows/release.yml:70-84` ships only `macos-arm64` and `windows-x86_64`, waiting on Linux Vulkan desktop validation. `pkg/cli/main.blood` lacks `list`, `introspect`, and `tools --json`.
-- **Design:**
-  - Tag/branch `desktop-archive` at `v0.2.2`, then remove `pkg/ui` from `workspace.blood` and `pkg/cli/package.blood`.
-  - Add prebuilt `linux-x86_64` archive + clean container smoke test (`--version` and MCP `tools/list`) to `.github/workflows/release.yml`.
-  - Add CLI `list`, `introspect`, `tools --json`, default to JSON + no color when stdout is not a TTY, and ship a compact `SKILL.md` for CLI-first agent harnesses.
-- **Done when:** In a fresh Linux container with no toolchain and no GPU libraries, downloading the release binary and running `coagula mcp` succeeds.
+- [x] **1.1 Safe Workflow Recovery & GraphQL Error Separation (PR [#16](https://github.com/Siyfion/Coagula/pull/16)):** Separated `send`, `http_status`, `graphql_execution`, `extraction`, and `assertion`; scrubbed responses cached under `response_id` (keeping `secret: true` extracts in memory only); extraction/assertion failures return `retry_request: false` + `next_action: "inspect_cached_response"`; offline `from_response_id` step resume; uncertain POST transport handling (`allow_unsafe_retries` opt-in); `assert_no_graphql_errors` and independent `graphql_errors` surfacing.
+- [x] **1.2 Secrets by Reference on Every Network Tool (PR [#17](https://github.com/Siyfion/Coagula/pull/17)):** Added `AuthRef` (`{secret, scheme: "bearer"|"basic"|"header", header?}`) with default-deny `[secrets]` host binding, `file`/`request`/`env`/`vars` on `graphql`, `introspect`, `bench`, `race`, and `diff` (`left_env`/`right_env`, `left_auth`/`right_auth`), and shared `same_request_origin` redirect guards.
+- [x] **1.3 Agent Write-Back (PR [#18](https://github.com/Siyfion/Coagula/pull/18)):** Added `coagula_save_request`, `coagula_save_workflow`, and CLI `coagula save request|workflow` gated by `allow_collection_writes` (default `false`), resolved symlink containment in `workspace_roots`, literal-secret rejection (must use `{{VAR}}` + `env:OS_VAR`), in-place upserts, and atomic `.coag.toml` writes.
+- [x] **1.4 Filtered Discovery, GraphQL Fixes, Policy & `dry_run` (PR [#19](https://github.com/Siyfion/Coagula/pull/19)):** Added `search`/`limit`/`cursor` pagination to `coagula_list_collection` (**−95.5% wire size** on `public_apis.coag.toml` filtered to `gitlab`), upgraded `TYPE_QUERY` to 7 `ofType` levels with deprecation metadata and compact SDL formatting + per-endpoint schema cache (`refresh: true`), added comment/string-safe `inspect_graphql_document` and `[graphql]` policy (`allow_mutations`, `allowed_operations`, `max_depth`), and added `dry_run: true` across all 6 network tools.
+- [x] **1.5 Read-Only Exploration Tools & Slim MCP Profile (PR [#20](https://github.com/Siyfion/Coagula/pull/20)):** Added `coagula_get` (`GET`/`HEAD`/`OPTIONS`) and `coagula_graphql_query` (rejects mutations/subscriptions) annotated `read_only=true, destructive=false`, plus `--tools core` (**7 tools, −57.1% wire `tools/list`**), `--read-only` (**8 tools, −66.9% wire `tools/list`**, policy clamped), and `--tools all` (17 tools).
+- [x] **1.6 Headless Cut, Linux Release Binaries & CLI Parity (PR [#21](https://github.com/Siyfion/Coagula/pull/21)):** Archived `v0.2.2` to `desktop-archive`, removed `pkg/ui/` (−3,315 lines), relocked `package.lock` (30 → 21 deps), added CLI `list`/`introspect`/`tools`, retired `coagula ui` with migration message, added [`SKILL.md`](SKILL.md), and updated `.github/workflows/release.yml` for `linux-x86_64`, `linux-arm64`, `macos-arm64`, and `windows-x86_64` with headless container smoke tests.
 
 ---
 
@@ -157,9 +110,9 @@ Coagula `v0.2.2` ships ~15,372 lines of Blood across six packages (`core`, `engi
 
 ---
 
-## 6. Day 1 Starter Checklist
+## 6. Day 1 Starter Checklist (Completed)
 
-1. Fix the GitLab quickstart fields in `README.md` and `site/llms.txt` (`path_with_namespace`, `star_count`).
-2. Add the duplicate-POST regression test and fix workflow recovery in `pkg/engine/workflow_runner.blood`.
-3. Add `search`, `limit`, and `cursor` to `coagula_list_collection` in `pkg/mcp/server.blood`.
-4. Tag/branch `desktop-archive` from `v0.2.2`, strip `pkg/ui` from `workspace.blood` and `pkg/cli/package.blood`, and add the headless `linux-x86_64` build to `.github/workflows/release.yml`.
+1. [x] Fix the GitLab quickstart fields in `README.md` and `site/llms.txt` (`path_with_namespace`, `star_count`). (PR #15)
+2. [x] Add the duplicate-POST regression test and fix workflow recovery in `pkg/engine/workflow_runner.blood`. (PR #16)
+3. [x] Add `search`, `limit`, and `cursor` to `coagula_list_collection` in `pkg/mcp/server.blood`. (PR #19)
+4. [x] Tag/branch `desktop-archive` from `v0.2.2`, strip `pkg/ui` from `workspace.blood` and `pkg/cli/package.blood`, and add the headless `linux-x86_64` + `linux-arm64` builds to `.github/workflows/release.yml`. (PR #21)

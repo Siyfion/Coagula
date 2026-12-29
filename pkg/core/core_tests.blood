@@ -403,3 +403,42 @@ pub fn bench_interpolate_and_redact(mut b: std.perf.Bencher) -> u64 {
     }
     total
 }
+
+/// Benchmark: comment/block-string-safe GraphQL document inspection for policy checks.
+pub fn bench_graphql_inspect_document(mut b: std.perf.Bencher) -> u64 {
+    let query = "# Header comment mentioning mutation { evil }\nquery ProjectIssues($$fullPath: ID!, $$first: Int = 20) {\n  project(fullPath: $$fullPath) {\n    \"\"\"\n    Block string containing nested { { { braces } } } and mutation foo\n    \"\"\"\n    id\n    fullPath\n    issues(first: $$first, state: opened) {\n      nodes {\n        id\n        iid\n        title\n        labels {\n          nodes {\n            title\n          }\n        }\n        ...IssueAuthor\n      }\n    }\n  }\n}\nfragment IssueAuthor on Issue {\n  author {\n    username\n  }\n}\n"
+    let total: u64 = 0u64
+    while b.step() {
+        let info = inspect_graphql_document(query, "ProjectIssues")
+        total += info.max_depth + info.operation_names.len()
+    }
+    total
+}
+
+/// Benchmark: formatting a GraphQL __type introspection JSON (including 7-deep ofType nesting) to compact SDL.
+pub fn bench_graphql_type_sdl(mut b: std.perf.Bencher) -> u64 {
+    let type_json = r#"{"kind":"OBJECT","name":"Project","fields":[{"name":"id","description":"Global ID","isDeprecated":false,"deprecationReason":null,"args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"ID","ofType":null}}},{"name":"issues","description":"Project issues","isDeprecated":false,"deprecationReason":null,"args":[{"name":"iids","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"LIST","name":null,"ofType":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"ID","ofType":null}}}}},{"name":"matrix","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"LIST","name":null,"ofType":{"kind":"NON_NULL","name":null,"ofType":{"kind":"LIST","name":null,"ofType":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String","ofType":null}}}}}}}],"type":{"kind":"OBJECT","name":"IssueConnection","ofType":null}},{"name":"legacyPath","description":"Old path","isDeprecated":true,"deprecationReason":"Use fullPath","args":[],"type":{"kind":"SCALAR","name":"String","ofType":null}},{"name":"starCount","description":"Stars","isDeprecated":false,"deprecationReason":null,"args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"Int","ofType":null}}}]}"#
+    let total: u64 = 0u64
+    while b.step() {
+        let sdl = format_graphql_type_sdl(type_json, "")
+        total += sdl.len()
+    }
+    total
+}
+
+/// Benchmark: scanning a templated request for literal secrets before agent write-back.
+pub fn bench_literal_secret_scan(mut b: std.perf.Bencher) -> u64 {
+    let req = RequestSpec.new(.Post, "https://api.example.com/v1/projects/{{PROJECT_ID}}/items?filter=active&limit=20")
+    req.add_header("Authorization", "Bearer {{API_TOKEN}}")
+    req.add_header("X-Api-Key", "{{KEY}}")
+    req.add_header("Content-Type", "application/json")
+    req.body = "{\"project\":\"{{PROJECT_ID}}\",\"name\":\"widget\",\"enabled\":true}"
+    let total: u64 = 0u64
+    while b.step() {
+        let hit = find_literal_secret_in_request(req)
+        if hit is .Some(_) {
+            total += 1u64
+        }
+    }
+    total
+}
