@@ -952,3 +952,81 @@ test "coagula_save_request and coagula_save_workflow enforce policy, reject lite
         }
     }
 }
+
+test "filtered list_collection, deep cached GraphQL SDL introspection, mutation policy, and dry_run" {
+    let cfg = http.ClientStubConfig.empty()
+    let type_resp = r#"{"data":{"__type":{"kind":"OBJECT","name":"Project","fields":[{"name":"issues","description":"List issues","isDeprecated":false,"deprecationReason":null,"args":[{"name":"iids","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"LIST","name":null,"ofType":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"ID","ofType":null}}}}}],"type":{"kind":"LIST","name":null,"ofType":{"kind":"OBJECT","name":"Issue","ofType":null}}},{"name":"oldField","description":"Legacy","isDeprecated":true,"deprecationReason":"Removed soon","args":[],"type":{"kind":"SCALAR","name":"String","ofType":null}}]}}}"#
+    let r_gql = http.StubRoute.text(.Post, .Exact { path: "/gql" }, 200u16, type_resp)
+    let r_ok = http.StubRoute.text(.Post, .Exact { path: "/gql-run" }, 200u16, r#"{"data":{"ok":true}}"#)
+    let cfg = cfg.with_route(move r_gql)
+    let cfg = cfg.with_route(move r_ok)
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(cfg), sql.sqlite.Memory } {
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("DRY_TOK", "super_secret_dry_run_val")
+
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close_quiet()
+            let src_path = if std.sys.Fs.exists("collections/public_apis.coag.toml") ?? false {
+                "collections/public_apis.coag.toml"
+            } else {
+                "../../collections/public_apis.coag.toml"
+            }
+            let dest = "${dir.path()}/public_apis.coag.toml"
+            std.sys.Fs.write(dest, std.sys.Fs.read(src_path)?)?
+            let file_json = std.json.encode(dest)
+
+            let pol = coagula.core.EgressPolicy.mcp_default()
+            pol.workspace_roots = [dir.path().clone()]
+            pol.allow_graphql_mutations = false
+            pol.secret_rules = [coagula.core.SecretRule { env_var: "DRY_TOK", allowed_hosts: ["api.example.com"] }]
+            let session = init_test_session()?
+            let rt = Runtime.new(pol, "")
+
+            // 1. Filtered + paginated coagula_list_collection on public_apis.coag.toml
+            let full = agent_call(mut session, mut rt, 300u64, "list_collection", "{\"file\":$file_json,\"env\":\"public\"}")
+            let filtered = agent_call(mut session, mut rt, 301u64, "list_collection", "{\"file\":$file_json,\"env\":\"public\",\"search\":\"gitlab\"}")
+            assert !full.0 && !filtered.0
+            assert filtered.1.contains("\"total_requests\":3")
+            assert filtered.1.contains("gitlab_project_rest")
+            assert !filtered.1.contains("github_blood_repo")
+            assert filtered.1.len() * 5u64 < full.1.len()
+
+            let page1 = agent_call(mut session, mut rt, 302u64, "list_collection", "{\"file\":$file_json,\"env\":\"public\",\"search\":\"gitlab\",\"limit\":2,\"cursor\":0}")
+            assert !page1.0 && page1.1.contains("\"next_cursor\":2")
+
+            // 2. Deep GraphQL [ID!]! SDL + session schema cache + refresh
+            let t1 = agent_call(mut session, mut rt, 303u64, "graphql_introspect", r#"{"url":"https://api.example.com/gql","type_name":"Project"}"#)
+            assert !t1.0 && t1.1.contains("issues(iids: [ID!]!): [Issue]") && t1.1.contains("@deprecated")
+            assert http.ClientStubCtrl.request_count() == 1u64
+
+            let t2 = agent_call(mut session, mut rt, 304u64, "graphql_introspect", r#"{"url":"https://api.example.com/gql","type_name":"Project","search":"issues"}"#)
+            assert !t2.0 && t2.1.contains("schema_cache") && t2.1.contains("issues(iids: [ID!]!)") && !t2.1.contains("oldField")
+            assert http.ClientStubCtrl.request_count() == 1u64
+
+            let t3 = agent_call(mut session, mut rt, 305u64, "graphql_introspect", r#"{"url":"https://api.example.com/gql","type_name":"Project","refresh":true}"#)
+            assert !t3.0 && http.ClientStubCtrl.request_count() == 2u64
+
+            // 3. GraphQL mutation policy blocks mutations on POST while allowing queries
+            let mut_blocked = agent_call(mut session, mut rt, 306u64, "graphql", r#"{"url":"https://api.example.com/gql-run","query":"mutation { deleteAll { ok } }"}"#)
+            assert mut_blocked.0 && mut_blocked.1.contains("mutations are disabled")
+            assert http.ClientStubCtrl.request_count() == 2u64
+
+            let q_ok = agent_call(mut session, mut rt, 307u64, "graphql", r#"{"url":"https://api.example.com/gql-run","query":"query { ok }"}"#)
+            assert !q_ok.0 && http.ClientStubCtrl.request_count() == 3u64
+
+            // 4. dry_run: true returns scrubbed preview + policy verdict with 0 network calls
+            let dr_req = agent_call(mut session, mut rt, 308u64, "request", r#"{"url":"https://api.example.com/me","auth":{"secret":"DRY_TOK"},"dry_run":true}"#)
+            assert !dr_req.0 && dr_req.1.contains("\"nothing_sent\":true") && dr_req.1.contains("\"policy_allowed\":true")
+            assert !dr_req.1.contains("super_secret_dry_run_val") && dr_req.1.contains("DRY_TOK")
+
+            let dr_mut = agent_call(mut session, mut rt, 309u64, "graphql", r#"{"url":"https://api.example.com/gql-run","query":"mutation { wipe }","dry_run":true}"#)
+            assert !dr_mut.0 && dr_mut.1.contains("\"policy_allowed\":false") && dr_mut.1.contains("mutations are disabled")
+
+            let dr_diff = agent_call(mut session, mut rt, 310u64, "diff", r#"{"left_url":"https://api.example.com/a","right_url":"https://api.example.com/b","dry_run":true}"#)
+            assert !dr_diff.0 && dr_diff.1.contains("\"nothing_sent\":true") && dr_diff.1.contains("\"policy_allowed\":true")
+
+            assert http.ClientStubCtrl.request_count() == 3u64
+        }
+    }
+}

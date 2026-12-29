@@ -340,3 +340,51 @@ test "policy parses allow_collection_writes and literal secret guard allows plac
     }
     assert find_literal_secret_in_request(bad_redacted) is .Some(_)
 }
+
+test "graphql document inspector, SDL formatter for [ID!]!, and [graphql] policy rules" {
+    // Ignores "mutation" inside comments and strings
+    let read_q = "# mutation in comment\nquery GetProject { project(fullPath: \"mutation\") { id name } }"
+    let read_info = inspect_graphql_document(read_q, "")
+    assert !read_info.has_mutation
+    assert read_info.operation_names.len() == 1u64 && read_info.operation_names[0] == "GetProject"
+    assert read_info.max_depth == 2u64
+
+    // Selected operation picks only the requested operation
+    let mixed = "query ReadOne { viewer { id } } mutation WriteOne { deleteThing(id: \"1\") { ok } }"
+    let sel_read = inspect_graphql_document(mixed, "ReadOne")
+    assert !sel_read.has_mutation && sel_read.operation_names[0] == "ReadOne"
+    let sel_write = inspect_graphql_document(mixed, "WriteOne")
+    assert sel_write.has_mutation && sel_write.operation_names[0] == "WriteOne"
+
+    // 4-level [ID!]! rendering + @deprecated + search filter
+    let type_json = r#"{"kind":"OBJECT","name":"Project","fields":[{"name":"issues","description":"List issues","isDeprecated":false,"deprecationReason":null,"args":[{"name":"iids","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"LIST","name":null,"ofType":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"ID","ofType":null}}}}}],"type":{"kind":"LIST","name":null,"ofType":{"kind":"OBJECT","name":"Issue","ofType":null}}},{"name":"oldName","description":"Old","isDeprecated":true,"deprecationReason":"Use name","args":[],"type":{"kind":"SCALAR","name":"String","ofType":null}}]}"#
+    let sdl = format_graphql_type_sdl(type_json, "")
+    assert sdl.contains("type Project")
+    assert sdl.contains("issues(iids: [ID!]!): [Issue]")
+    assert sdl.contains("oldName: String @deprecated(reason: \"Use name\")")
+    let filtered_sdl = format_graphql_type_sdl(type_json, "issues")
+    assert filtered_sdl.contains("issues(iids: [ID!]!): [Issue]")
+    assert !filtered_sdl.contains("oldName")
+
+    // [graphql] policy parsing and enforcement on POST endpoint
+    let pol = parse_policy_toml("[graphql]\nallow_mutations = false\nmax_depth = 3\nallowed_operations = [\"GetProject\"]\n")?
+    assert !pol.allow_graphql_mutations
+    assert pol.max_graphql_depth == 3u64
+    let ok_req = RequestSpec {
+        method: .Post,
+        url: "https://api.example.com/graphql",
+        body: build_graphql_body("query GetProject { project { id } }", "", "GetProject")?,
+    }
+    check_policy_request(pol, ok_req, [])?
+
+    let mut_req = RequestSpec {
+        method: .Post,
+        url: "https://api.example.com/graphql",
+        body: build_graphql_body("mutation DeleteProject { deleteProject { ok } }", "", "DeleteProject")?,
+    }
+    let mut_blocked = try { check_policy_request(pol, mut_req, [])?; false } catch {
+        PolicyError.GraphQlDenied { .. } => true
+        PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } | PolicyError.CollectionWriteDenied | PolicyError.InvalidCollectionPath { .. } => false
+    }
+    assert mut_blocked
+}
