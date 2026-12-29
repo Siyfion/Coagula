@@ -226,7 +226,7 @@ priv fn print_help(use_color: bool) needs { std.sys.Stdio } {
     out.push_str("  coagula import curl \"<cmd>\" [--toml|--json] Convert curl command to Coagula\n")
     out.push_str("  coagula shape <file.json | -> [--depth 4]   Outline of keys and types\n")
     out.push_str("  coagula history [--search Q] [--limit 20]   Query redacted SQLite history\n")
-    out.push_str("  coagula mcp [--policy file.toml]            Start policy-enforced stdio MCP server\n")
+    out.push_str("  coagula mcp [--policy file.toml] [--read-only] [--tools core|all]  Start stdio MCP server\n")
     out.push_str("  coagula tui [file.coag.toml]                Launch interactive Terminal UI\n")
     out.push_str("  coagula ui [file.coag.toml]                 Launch Obsidian-Crimson GPU Desktop UI\n\n")
 
@@ -1079,11 +1079,13 @@ priv fn cmd_workflow(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio, s
 priv struct McpOptions {
     pub policy: coagula.core.EgressPolicy,
     pub db: str = "coagula-history.db",
+    pub profile: coagula.mcp.ToolProfile = .All,
 }
 
 priv fn parse_mcp_options(mut args: Args) -> McpOptions needs { std.sys.Fs, std.sys.FsSys } fails { Usage } {
     let o = McpOptions { policy: coagula.core.EgressPolicy.mcp_default() }
     let private_ips = false
+    let read_only = false
     while args.next() is .Some(a) {
         match a {
             "--policy" => {
@@ -1094,12 +1096,23 @@ priv fn parse_mcp_options(mut args: Args) -> McpOptions needs { std.sys.Fs, std.
                 }
             }
             "--allow-private-ips" => private_ips = true
+            "--read-only" => read_only = true
+            "--tools" => {
+                let raw = args.value(a)?
+                o.profile = coagula.mcp.ToolProfile.from_str(raw) ?? fail Usage {
+                    message: "--tools must be 'core', 'all', or 'read-only', got '$raw'"
+                }
+            }
             "--db" => o.db = args.value(a)?
             _ => fail unknown_flag(a)
         }
     }
     if private_ips {
         o.policy.allow_private_ips = true
+    }
+    if read_only || o.profile == .ReadOnly {
+        o.profile = .ReadOnly
+        o.policy = coagula.mcp.clamp_policy_read_only(o.policy)
     }
     if o.policy.workspace_roots.len() == 0u64 {
         // Without a root every path would be readable, so not knowing it is a reason to stop.
@@ -1301,7 +1314,7 @@ pub fn main() -> u8 {
                         http.Client.Decompress(67108864u64),
                         sql.sqlite.Open(o.db, sql.sqlite.OpenOptions {}),
                     } {
-                        coagula.mcp.serve_stdio_with_policy(o.policy, o.db)
+                        coagula.mcp.serve_stdio_with_options(o.policy, o.db, o.profile)
                     }
                 } catch {
                     e => complain("cannot open the history database '${o.db}': $e")
