@@ -33,7 +33,7 @@ priv fn init_test_session() -> mcp.Session fails { mcp.Error } {
 test "mcp session executes coagula_request and offline coagula_inspect without extra HTTP calls" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
         let catalog = build_catalog()?
-        assert catalog.tools().len() == 15u64
+        assert catalog.tools().len() == 17u64
 
         let session = init_test_session()?
         let rt = Runtime.new(coagula.core.EgressPolicy.mcp_default(), "")
@@ -429,7 +429,7 @@ test "coagula_bench rejects invalid GraphQL arguments before sending and documen
     let stub = bench_test_stub()?
     provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stub), sql.sqlite.Memory } {
         let catalog = build_catalog()?
-        assert catalog.tools().len() == 15u64
+        assert catalog.tools().len() == 17u64
         let schema_str = ""
         for t in catalog.tools() {
             if t.name == "coagula_bench" {
@@ -1028,5 +1028,91 @@ test "filtered list_collection, deep cached GraphQL SDL introspection, mutation 
 
             assert http.ClientStubCtrl.request_count() == 3u64
         }
+    }
+}
+
+test "read-only exploration tools, read-only profile enforcement, and slim core catalog" {
+    let cfg = http.ClientStubConfig.empty()
+    let r_get = http.StubRoute.text(.Get, .Exact { path: "/ro/item" }, 200u16, r#"{"id":1}"#)
+    let r_head = http.StubRoute.text(.Head, .Exact { path: "/ro/item" }, 200u16, "")
+    let r_opts = http.StubRoute.text(.Options, .Exact { path: "/ro/item" }, 204u16, "")
+    let r_gql = http.StubRoute.text(.Post, .Exact { path: "/ro/gql" }, 200u16, r#"{"data":{"ok":true}}"#)
+    let cfg = cfg.with_route(move r_get)
+    let cfg = cfg.with_route(move r_head)
+    let cfg = cfg.with_route(move r_opts)
+    let cfg = cfg.with_route(move r_gql)
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(cfg), sql.sqlite.Memory } {
+        let all_cat = build_catalog_with_profile(.All)?
+        let core_cat = build_catalog_with_profile(.Core)?
+        let ro_cat = build_catalog_with_profile(.ReadOnly)?
+        assert all_cat.tools().len() == 17u64
+        assert core_cat.tools().len() == 7u64
+        assert ro_cat.tools().len() == 8u64
+
+        // Core profile cuts actual wire tools/list JSON-RPC payload size by >50%
+        let list_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#
+        let list_bytes: [u8] = list_req
+        let s_all = mcp.Session.new(mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone()), build_catalog_with_profile(.All)?)?
+        let init_msg = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1.0\"}}}"
+        let init_b: [u8] = init_msg
+        let _ = s_all.feed(init_b)
+        let _ = s_all.take_outbound()
+        let notif_msg = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+        let notif_b: [u8] = notif_msg
+        let _ = s_all.feed(notif_b)
+        let _ = s_all.feed(list_bytes)
+        let all_frames = s_all.take_outbound()
+        let all_bytes = all_frames[0].bytes.len()
+
+        let s_core = mcp.Session.new(mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone()), build_catalog_with_profile(.Core)?)?
+        let _ = s_core.feed(init_b)
+        let _ = s_core.take_outbound()
+        let _ = s_core.feed(notif_b)
+        let _ = s_core.feed(list_bytes)
+        let core_frames = s_core.take_outbound()
+        let core_bytes = core_frames[0].bytes.len()
+        assert all_bytes > 0u64 && core_bytes > 0u64
+        assert core_bytes * 2u64 < all_bytes
+
+        // Every ReadOnly tool is annotated read_only=true, destructive=false
+        for t in ro_cat.tools() {
+            let ann = t.annotations ?? mcp.Tool.Annotations {}
+            assert ann.read_only_hint == .Some(true)
+            assert ann.destructive_hint == .Some(false)
+        }
+
+        // coagula_get allows GET/HEAD/OPTIONS and rejects POST/DELETE before sending
+        let session = init_test_session()?
+        let rt_ro = Runtime.new_with_profile(clamp_policy_read_only(coagula.core.EgressPolicy.mcp_default()), "", .ReadOnly)
+
+        let bad_post = agent_call(mut session, mut rt_ro, 400u64, "get", r#"{"url":"https://api.example.com/ro/item","method":"POST"}"#)
+        let bad_del = agent_call(mut session, mut rt_ro, 401u64, "get", r#"{"url":"https://api.example.com/ro/item","method":"DELETE"}"#)
+        assert bad_post.0 && bad_del.0
+        assert http.ClientStubCtrl.request_count() == 0u64
+
+        let ok_get = agent_call(mut session, mut rt_ro, 402u64, "get", r#"{"url":"https://api.example.com/ro/item"}"#)
+        let ok_head = agent_call(mut session, mut rt_ro, 403u64, "get", r#"{"url":"https://api.example.com/ro/item","method":"HEAD"}"#)
+        let ok_opts = agent_call(mut session, mut rt_ro, 404u64, "get", r#"{"url":"https://api.example.com/ro/item","method":"OPTIONS"}"#)
+        assert !ok_get.0 && !ok_head.0 && !ok_opts.0
+        assert http.ClientStubCtrl.request_count() == 3u64
+
+        // coagula_graphql_query allows queries and rejects mutations/subscriptions even if policy allows mutations
+        let rt_all = Runtime.new(coagula.core.EgressPolicy.mcp_default(), "")
+        let bad_mut = agent_call(mut session, mut rt_all, 405u64, "graphql_query", r#"{"url":"https://api.example.com/ro/gql","query":"mutation { wipe { ok } }"}"#)
+        let bad_sub = agent_call(mut session, mut rt_all, 406u64, "graphql_query", r#"{"url":"https://api.example.com/ro/gql","query":"subscription { ticks }"}"#)
+        assert bad_mut.0 && bad_sub.0
+        assert http.ClientStubCtrl.request_count() == 3u64
+
+        let ok_q = agent_call(mut session, mut rt_ro, 407u64, "graphql_query", r#"{"url":"https://api.example.com/ro/gql","query":"query { ok }"}"#)
+        assert !ok_q.0 && http.ClientStubCtrl.request_count() == 4u64
+
+        // ReadOnly profile refuses direct calls to write/unlisted tools
+        let blocked_req = agent_call(mut session, mut rt_ro, 408u64, "request", r#"{"url":"https://api.example.com/ro/item"}"#)
+        let blocked_save = agent_call(mut session, mut rt_ro, 409u64, "save_request", r#"{"file":"a.coag.toml","name":"x","description":"d","url":"https://api.example.com/x"}"#)
+        let blocked_gql = agent_call(mut session, mut rt_ro, 410u64, "graphql", r#"{"url":"https://api.example.com/ro/gql","query":"{ ok }"}"#)
+        assert blocked_req.0 && blocked_save.0 && blocked_gql.0
+        assert blocked_req.1.contains("not enabled")
+        assert http.ClientStubCtrl.request_count() == 4u64
     }
 }
