@@ -20,6 +20,9 @@ pub struct EgressPolicy {
     pub max_bench_requests: u64 = 1000u64,
     pub max_bench_concurrency: u64 = 32u64,
     pub allow_collection_writes: bool = false,
+    pub allow_graphql_mutations: bool = true,
+    pub allowed_graphql_operations: Vec<str> = [],
+    pub max_graphql_depth: u64 = 0u64,
 }
 
 /// Safe default for untrusted / AI-driven MCP sessions:
@@ -47,6 +50,7 @@ pub enum PolicyError {
     PrivateIpDenied { host: str },
     BlockedHost { host: str, reason: str },
     MethodDenied { method: str },
+    GraphQlDenied { reason: str },
     SecretExfiltrationBlocked { env_var: str, host: str },
     PathOutsideWorkspace { path: str },
     CollectionWriteDenied,
@@ -74,6 +78,7 @@ pub fn PolicyError.describe(e: PolicyError) -> str {
         .PrivateIpDenied { host } => "Blocked: $host is a private address. Only the user can allow this, by restarting coagula mcp with --allow-private-ips."
         .BlockedHost { host, reason } => "Blocked: '$host' $reason."
         .MethodDenied { method } => "Blocked: the policy does not allow $method requests."
+        .GraphQlDenied { reason } => "Blocked by GraphQL policy: $reason."
         .SecretExfiltrationBlocked { env_var, host } => "Blocked: the policy does not allow sending $env_var to $host."
         .PathOutsideWorkspace { path } => "Blocked: '$path' is outside the allowed folders. Use a path inside the working folder, or ask the user to add it to workspace_roots."
         .CollectionWriteDenied => "Blocked: the policy does not allow writing collection files. Set allow_collection_writes = true under [egress] in coagula-policy.toml."
@@ -429,6 +434,28 @@ pub fn check_policy_request(
         }
     }
     let host = check_policy_url(policy, spec.url)?
+    if !policy.allow_graphql_mutations || policy.allowed_graphql_operations.len() > 0u64 || policy.max_graphql_depth > 0u64 {
+        if parse_graphql_body(spec.body) is .Some((query, _)) {
+            let op_name = graphql_operation_name(spec.body)
+            let info = inspect_graphql_document(query, op_name)
+            if !policy.allow_graphql_mutations && info.has_mutation {
+                fail .GraphQlDenied { reason: "mutations are disabled (allow_mutations = false)" }
+            }
+            if policy.max_graphql_depth > 0u64 && info.max_depth > policy.max_graphql_depth {
+                fail .GraphQlDenied { reason: "query depth ${info.max_depth} exceeds max_depth ${policy.max_graphql_depth}" }
+            }
+            if policy.allowed_graphql_operations.len() > 0u64 {
+                if info.operation_names.len() == 0u64 {
+                    fail .GraphQlDenied { reason: "anonymous operations are blocked when allowed_operations is set" }
+                }
+                for name in info.operation_names {
+                    if !policy.allowed_graphql_operations.contains(name) {
+                        fail .GraphQlDenied { reason: "operation '$name' is not in allowed_operations" }
+                    }
+                }
+            }
+        }
+    }
     for var_name in used_env_vars {
         for rule in policy.secret_rules {
             if rule.env_var == var_name {
@@ -704,7 +731,7 @@ pub fn parse_policy_toml(src: str) -> EgressPolicy fails { PolicyError } {
     for section in sections {
         let entries = match section.value {
             .Table { entries } => entries.clone()
-            _ => fail .InvalidPolicy { message: "unknown setting '${section.key}' outside a section; expected [egress], [bench] or [secrets]" }
+            _ => fail .InvalidPolicy { message: "unknown setting '${section.key}' outside a section; expected [egress], [bench], [graphql] or [secrets]" }
         }
         for e in entries {
             let key = "${section.key}.${e.key}"
@@ -724,6 +751,12 @@ pub fn parse_policy_toml(src: str) -> EgressPolicy fails { PolicyError } {
                     "max_concurrency" => pol.max_bench_concurrency = policy_count(key, e.value)?
                     _ => fail .InvalidPolicy { message: "unknown key '$key'" }
                 }
+                "graphql" => match e.key {
+                    "allow_mutations" => pol.allow_graphql_mutations = policy_bool(key, e.value)?
+                    "allowed_operations" => pol.allowed_graphql_operations = policy_strings(key, e.value)?
+                    "max_depth" => pol.max_graphql_depth = policy_count(key, e.value)?
+                    _ => fail .InvalidPolicy { message: "unknown key '$key'" }
+                }
                 "secrets" => pol.secret_rules.push(SecretRule {
                     env_var: e.key.clone(),
                     allowed_hosts: policy_strings(key, e.value)?,
@@ -731,8 +764,8 @@ pub fn parse_policy_toml(src: str) -> EgressPolicy fails { PolicyError } {
                 _ => ()
             }
         }
-        if section.key != "egress" && section.key != "bench" && section.key != "secrets" {
-            fail .InvalidPolicy { message: "unknown section [${section.key}]; expected [egress], [bench] or [secrets]" }
+        if section.key != "egress" && section.key != "bench" && section.key != "graphql" && section.key != "secrets" {
+            fail .InvalidPolicy { message: "unknown section [${section.key}]; expected [egress], [bench], [graphql] or [secrets]" }
         }
     }
     pol

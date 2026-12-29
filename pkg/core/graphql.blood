@@ -182,6 +182,360 @@ pub fn graphql_operation_name(body: str) -> str {
     name ?? ""
 }
 
+@derive(Eq, Show)
+pub struct GraphQlDocInfo {
+    pub has_mutation: bool = false,
+    pub has_subscription: bool = false,
+    pub operation_names: Vec<str> = [],
+    pub max_depth: u64 = 0u64,
+}
+
+priv struct GqlOpEntry {
+    pub kind: str,
+    pub name: str,
+    pub max_depth: u64,
+}
+
+priv fn is_gql_name_start(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8
+}
+
+priv fn is_gql_name_cont(c: u8) -> bool {
+    is_gql_name_start(c) || (c >= 48u8 && c <= 57u8)
+}
+
+/// Inspects a GraphQL document to classify operations (query/mutation/subscription),
+/// list operation names, and measure selection nesting depth — ignoring comments and strings.
+pub fn inspect_graphql_document(query: str, selected_operation: str = "") -> GraphQlDocInfo {
+    let b: [u8] = query
+    let n = b.len()
+    let i: u64 = 0u64
+    let depth: u64 = 0u64
+    let overall_depth: u64 = 0u64
+    let ops: Vec<GqlOpEntry> = []
+    let pending_kind = ""
+    let pending_name = ""
+    let expect_op_name = false
+    let active_op: Option<u64> = .None
+
+    while i < n {
+        let c = b[i]
+        // Skip comments `# ... \n`
+        if c == 35u8 {
+            while i < n && b[i] != 10u8 { i += 1u64 }
+            continue
+        }
+        // Skip block strings `""" ... """`
+        if c == 34u8 && i + 2u64 < n && b[i + 1u64] == 34u8 && b[i + 2u64] == 34u8 {
+            i += 3u64
+            while i < n {
+                if b[i] == 92u8 && i + 1u64 < n {
+                    i += 2u64
+                } else if b[i] == 34u8 && i + 2u64 < n && b[i + 1u64] == 34u8 && b[i + 2u64] == 34u8 {
+                    i += 3u64
+                    break
+                } else {
+                    i += 1u64
+                }
+            }
+            continue
+        }
+        // Skip regular strings `" ... "`
+        if c == 34u8 {
+            i += 1u64
+            while i < n {
+                if b[i] == 92u8 && i + 1u64 < n {
+                    i += 2u64
+                } else if b[i] == 34u8 {
+                    i += 1u64
+                    break
+                } else {
+                    i += 1u64
+                }
+            }
+            continue
+        }
+        // Track brace depth
+        if c == 123u8 {
+            if depth == 0u64 {
+                let kind = if pending_kind.len() > 0u64 { pending_kind.clone() } else { "query" }
+                if kind != "fragment" {
+                    ops.push(GqlOpEntry { kind, name: pending_name.clone(), max_depth: 1u64 })
+                    active_op = .Some(ops.len() - 1u64)
+                } else {
+                    active_op = .None
+                }
+                pending_kind = ""
+                pending_name = ""
+                expect_op_name = false
+            }
+            depth += 1u64
+            if depth > overall_depth {
+                overall_depth = depth
+            }
+            if active_op is .Some(idx) {
+                if depth > ops[idx].max_depth {
+                    ops[idx].max_depth = depth
+                }
+            }
+            i += 1u64
+            continue
+        }
+        if c == 125u8 {
+            if depth > 0u64 {
+                depth -= 1u64
+                if depth == 0u64 {
+                    active_op = .None
+                }
+            }
+            i += 1u64
+            continue
+        }
+        // Skip variable definitions `( ... )` at depth 0
+        if c == 40u8 && depth == 0u64 {
+            expect_op_name = false
+            let paren: u64 = 1u64
+            i += 1u64
+            while i < n && paren > 0u64 {
+                let ch = b[i]
+                if ch == 35u8 {
+                    while i < n && b[i] != 10u8 { i += 1u64 }
+                    continue
+                }
+                if ch == 34u8 {
+                    i += 1u64
+                    while i < n {
+                        if b[i] == 92u8 && i + 1u64 < n { i += 2u64 } else if b[i] == 34u8 { i += 1u64; break } else { i += 1u64 }
+                    }
+                    continue
+                }
+                if ch == 40u8 { paren += 1u64 } else if ch == 41u8 { paren -= 1u64 }
+                i += 1u64
+            }
+            continue
+        }
+        // Identifiers at depth 0 identify operation kind and optional name
+        if depth == 0u64 && is_gql_name_start(c) {
+            let start = i
+            while i < n && is_gql_name_cont(b[i]) { i += 1u64 }
+            let word = std.text.from_utf8_slice(b[start..i]) ?? ""
+            if expect_op_name {
+                pending_name = word
+                expect_op_name = false
+            } else if word == "query" || word == "mutation" || word == "subscription" || word == "fragment" {
+                pending_kind = word
+                pending_name = ""
+                expect_op_name = true
+            }
+            continue
+        }
+        i += 1u64
+    }
+
+    let sel = selected_operation.trim()
+    if sel.len() > 0u64 {
+        for op in ops {
+            if op.name == sel {
+                return GraphQlDocInfo {
+                    has_mutation: op.kind == "mutation",
+                    has_subscription: op.kind == "subscription",
+                    operation_names: [op.name.clone()],
+                    max_depth: op.max_depth,
+                }
+            }
+        }
+    }
+
+    let info = GraphQlDocInfo { max_depth: overall_depth }
+    for op in ops {
+        if op.kind == "mutation" {
+            info.has_mutation = true
+        } else if op.kind == "subscription" {
+            info.has_subscription = true
+        }
+        if op.name.len() > 0u64 && !info.operation_names.contains(op.name) {
+            info.operation_names.push(op.name.clone())
+        }
+    }
+    info
+}
+
+/// Walks arbitrarily nested `ofType` wrappers (`NON_NULL` / `LIST`) via `std.json.Cursor`
+/// and renders compact GraphQL SDL type notation (e.g. `[ID!]!`).
+priv fn render_gql_type_ref(cur: std.json.Cursor) -> str {
+    let wrappers: Vec<str> = []
+    let node = cur
+    let base = "Unknown"
+    let steps: u64 = 0u64
+    while steps < 16u64 {
+        steps += 1u64
+        let kind = try { node.opt_str("kind")? } catch { std.json.Bad { .. } => .None } ?? ""
+        if kind == "NON_NULL" || kind == "LIST" {
+            wrappers.push(kind)
+            let next_opt = try { node.get_field("ofType")? } catch { std.json.Bad { .. } => .None }
+            let .Some(next) = next_opt else { break }
+            let nk = try { next.kind()? } catch { std.json.Bad { .. } => break }
+            if nk is .Null { break }
+            node = next
+        } else {
+            let name_opt = try { node.opt_str("name")? } catch { std.json.Bad { .. } => .None }
+            base = name_opt ?? (if kind.len() > 0u64 { kind } else { "Unknown" })
+            break
+        }
+    }
+    let out = base
+    let w = wrappers.len()
+    while w > 0u64 {
+        w -= 1u64
+        if wrappers[w] == "NON_NULL" {
+            out = "$out!"
+        } else if wrappers[w] == "LIST" {
+            out = "[$out]"
+        }
+    }
+    out
+}
+
+priv fn push_deprecated(mut out: std.bytes.Bytes, cur: std.json.Cursor) {
+    let is_dep = try { cur.opt_bool("isDeprecated")? } catch { std.json.Bad { .. } => .None } ?? false
+    if !is_dep {
+        return
+    }
+    let reason = try { cur.opt_str("deprecationReason")? } catch { std.json.Bad { .. } => .None } ?? ""
+    if reason.trim().len() > 0u64 {
+        out.push_str(" @deprecated(reason: ")
+        out.push_str(std.json.encode(reason.trim()))
+        out.push_str(")")
+    } else {
+        out.push_str(" @deprecated")
+    }
+}
+
+priv fn matches_search(needle: str, name: str, desc: str) -> bool {
+    if needle.len() == 0u64 {
+        return true
+    }
+    ascii_contains_ignore_case(name, needle) || (desc.len() > 0u64 && ascii_contains_ignore_case(desc, needle))
+}
+
+/// Renders a GraphQL introspection `__type` JSON object into compact SDL signatures
+/// (e.g. `project(fullPath: ID!): Project` and `iids: [ID!]!`), optionally filtering
+/// fields, inputFields, and enumValues by `search`.
+pub fn format_graphql_type_sdl(type_json: str, search: str = "") -> str {
+    let b: [u8] = type_json
+    let cur = std.json.Cursor.new(b)
+    let kind = try { cur.opt_str("kind")? } catch { std.json.Bad { .. } => return type_json.clone() } ?? ""
+    let name = try { cur.opt_str("name")? } catch { std.json.Bad { .. } => return type_json.clone() } ?? ""
+    if name.len() == 0u64 {
+        return type_json.clone()
+    }
+    let needle = ascii_lower(search.trim())
+    let keyword = match kind {
+        "OBJECT" => "type"
+        "INPUT_OBJECT" => "input"
+        "INTERFACE" => "interface"
+        "ENUM" => "enum"
+        "UNION" => "union"
+        "SCALAR" => "scalar"
+        _ => "type"
+    }
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("$keyword $name")
+
+    let fields_opt = try { cur.get_field("fields")? } catch { std.json.Bad { .. } => .None }
+    let inputs_opt = try { cur.get_field("inputFields")? } catch { std.json.Bad { .. } => .None }
+    let enums_opt = try { cur.get_field("enumValues")? } catch { std.json.Bad { .. } => .None }
+
+    if fields_opt is .Some(fc) {
+        let fk = try { fc.kind()? } catch { std.json.Bad { .. } => std.json.Kind.Null }
+        if fk is .Array {
+            out.push_str(" {\n")
+            let iter = fc
+            loop {
+                let elem_opt = try { iter.next_elem()? } catch { std.json.Bad { .. } => break }
+                let .Some(el) = elem_opt else { break }
+                let fname = try { el.opt_str("name")? } catch { std.json.Bad { .. } => .None } ?? ""
+                let fdesc = try { el.opt_str("description")? } catch { std.json.Bad { .. } => .None } ?? ""
+                if !matches_search(needle, fname, fdesc) {
+                    continue
+                }
+                out.push_str("  $fname")
+                let args_opt = try { el.get_field("args")? } catch { std.json.Bad { .. } => .None }
+                if args_opt is .Some(ac) {
+                    let ak = try { ac.kind()? } catch { std.json.Bad { .. } => std.json.Kind.Null }
+                    if ak is .Array {
+                        let a_iter = ac
+                        let rendered_args: Vec<str> = []
+                        loop {
+                            let a_opt = try { a_iter.next_elem()? } catch { std.json.Bad { .. } => break }
+                            let .Some(arg_el) = a_opt else { break }
+                            let aname = try { arg_el.opt_str("name")? } catch { std.json.Bad { .. } => .None } ?? ""
+                            let atype_opt = try { arg_el.get_field("type")? } catch { std.json.Bad { .. } => .None }
+                            let atype = if atype_opt is .Some(tc) { render_gql_type_ref(tc) } else { "Unknown" }
+                            rendered_args.push("$aname: $atype")
+                        }
+                        if rendered_args.len() > 0u64 {
+                            out.push_str("(${join_comma(rendered_args.view_of())})")
+                        }
+                    }
+                }
+                let rtype_opt = try { el.get_field("type")? } catch { std.json.Bad { .. } => .None }
+                let rtype = if rtype_opt is .Some(tc) { render_gql_type_ref(tc) } else { "Unknown" }
+                out.push_str(": $rtype")
+                push_deprecated(mut out, el)
+                out.push_byte(10u8)
+            }
+            out.push_str("}")
+            return out.into_str() ?? type_json.clone()
+        }
+    }
+
+    if inputs_opt is .Some(ic) {
+        let ik = try { ic.kind()? } catch { std.json.Bad { .. } => std.json.Kind.Null }
+        if ik is .Array {
+            out.push_str(" {\n")
+            let iter = ic
+            loop {
+                let elem_opt = try { iter.next_elem()? } catch { std.json.Bad { .. } => break }
+                let .Some(el) = elem_opt else { break }
+                let fname = try { el.opt_str("name")? } catch { std.json.Bad { .. } => .None } ?? ""
+                let fdesc = try { el.opt_str("description")? } catch { std.json.Bad { .. } => .None } ?? ""
+                if !matches_search(needle, fname, fdesc) {
+                    continue
+                }
+                let rtype_opt = try { el.get_field("type")? } catch { std.json.Bad { .. } => .None }
+                let rtype = if rtype_opt is .Some(tc) { render_gql_type_ref(tc) } else { "Unknown" }
+                out.push_str("  $fname: $rtype\n")
+            }
+            out.push_str("}")
+            return out.into_str() ?? type_json.clone()
+        }
+    }
+
+    if enums_opt is .Some(ec) {
+        let ek = try { ec.kind()? } catch { std.json.Bad { .. } => std.json.Kind.Null }
+        if ek is .Array {
+            out.push_str(" {\n")
+            let iter = ec
+            loop {
+                let elem_opt = try { iter.next_elem()? } catch { std.json.Bad { .. } => break }
+                let .Some(el) = elem_opt else { break }
+                let vname = try { el.opt_str("name")? } catch { std.json.Bad { .. } => .None } ?? ""
+                if !matches_search(needle, vname, "") {
+                    continue
+                }
+                out.push_str("  $vname")
+                push_deprecated(mut out, el)
+                out.push_byte(10u8)
+            }
+            out.push_str("}")
+            return out.into_str() ?? type_json.clone()
+        }
+    }
+
+    out.into_str() ?? type_json.clone()
+}
+
 /// Hydrates any `EnvSource.OsEnv { var_name }` environment entries from the OS environment,
 /// returning a list of any unset OS variable names so callers can warn or fail fast.
 pub fn hydrate_os_env(mut env: Environment) -> Vec<str> needs { std.sys.Env } {

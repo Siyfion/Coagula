@@ -94,6 +94,12 @@ workspace_roots = []
 max_requests = 1000
 max_concurrency = 32
 
+# Optional GraphQL operation policy (closes the HTTP POST blind spot)
+# [graphql]
+# allow_mutations = true
+# allowed_operations = []
+# max_depth = 12
+
 [secrets]
 # Bind OS environment secrets to specific hosts to prevent prompt-injection exfiltration
 GITLAB_TOKEN = ["gitlab.com", "*.gitlab.com"]
