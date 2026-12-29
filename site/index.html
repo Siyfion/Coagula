@@ -4,19 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Coagula — the API runtime for AI agents</title>
-  <meta name="description" content="Coagula 0.2.2 is the API runtime for AI agents. Send once, inspect cached responses by ID, and enforce host-bound secrets &amp; egress policies via CLI or 13-tool MCP. Written in Blood. Dev &amp; staging.">
+  <meta name="description" content="Coagula 0.3.0 is the headless API runtime for AI agents. Send once, inspect cached responses by ID, and enforce host-bound secrets &amp; egress policies via CLI or 17-tool MCP. Written in Blood. Dev &amp; staging.">
   <meta name="theme-color" content="#090909">
   <link rel="canonical" href="https://coagula.dev/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Coagula">
   <meta property="og:url" content="https://coagula.dev/">
   <meta property="og:title" content="Coagula — the API runtime for AI agents">
-  <meta property="og:description" content="Send once, inspect cached responses by ID, and enforce host-bound secrets &amp; egress policies via CLI or 13-tool MCP. Written in Blood. Dev &amp; staging.">
+  <meta property="og:description" content="Send once, inspect cached responses by ID, and enforce host-bound secrets &amp; egress policies via CLI or 17-tool MCP. Written in Blood. Dev &amp; staging.">
   <meta property="og:image" content="https://coagula.dev/og-agent-runtime.png">
   <meta property="og:image:alt" content="Coagula — the API runtime for AI agents: 19.46 MiB JSON to 238-byte outline and zero extra HTTP calls">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Coagula — the API runtime for AI agents">
-  <meta name="twitter:description" content="Send once, inspect cached responses by ID, and enforce host-bound secrets &amp; egress policies via CLI or 13-tool MCP. Written in Blood. Dev &amp; staging.">
+  <meta name="twitter:description" content="Send once, inspect cached responses by ID, and enforce host-bound secrets &amp; egress policies via CLI or 17-tool MCP. Written in Blood. Dev &amp; staging.">
   <meta name="twitter:image" content="https://coagula.dev/og-agent-runtime.png">
   <link rel="alternate" type="text/plain" href="https://coagula.dev/llms.txt">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
@@ -84,10 +84,10 @@
       </div>
 
       <div class="wordmark-meta">
-        <span class="pill red">coagula v0.2.2</span>
+        <span class="pill red">coagula v0.3.0</span>
         <span class="pill">100% blood v0.0.26</span>
-        <span class="pill">13 mcp tools</span>
-        <span class="pill">zero 3rd-party deps</span>
+        <span class="pill">17 mcp tools</span>
+        <span class="pill">headless · zero gpu deps</span>
       </div>
 
       <p class="hero-manifesto">
@@ -95,11 +95,11 @@
         <mark class="ink-stamp v2">AI AGENTS</mark>.
         <mark class="ink-stamp v3">19.46 MiB → 238 B</mark> json outline,
         <mark class="ink-stamp v4">HOST-BOUND SECRETS</mark> &amp;
-        <mark class="ink-stamp">13 MCP TOOLS</mark> in one native binary.
+        <mark class="ink-stamp">17 MCP TOOLS</mark> in one native binary.
       </p>
 
       <p class="hero-sub">
-        send once, inspect cached responses offline by <code>response_id</code>, and stay inside policy. built in Blood for development, staging &amp; CI. read the <a href="./llms.txt">agent guide</a> or <a href="https://github.com/Siyfion/coagula/blob/main/ROADMAP.md" target="_blank" rel="noopener">agent-first roadmap</a>.
+        send once, inspect cached responses offline by <code>response_id</code>, and recover from mistakes without repeating writes. prebuilt for Linux, macOS &amp; Windows. read <a href="https://github.com/Siyfion/Coagula/blob/main/SKILL.md" target="_blank" rel="noopener">SKILL.md</a>, the <a href="./llms.txt">agent guide</a>, or the <a href="https://github.com/Siyfion/Coagula/blob/main/ROADMAP.md" target="_blank" rel="noopener">roadmap</a>.
       </p>
 
       <!-- Dual Agent / CLI Quickstart -->
@@ -120,16 +120,16 @@
           <span class="hm-lbl">outline from 19.46 MiB · 150k records</span>
         </div>
         <div class="hm-item">
-          <span class="hm-val red">7.40 ms</span>
-          <span class="hm-lbl">19.46 MiB JSON shape on Linux i9 · 20.8× jq</span>
+          <span class="hm-val red">6.24 ms</span>
+          <span class="hm-lbl">19.46 MiB JSON shape on Linux i9 · 23.8× jq</span>
         </div>
         <div class="hm-item">
-          <span class="hm-val">2.06M/s</span>
+          <span class="hm-val">1.99M/s</span>
           <span class="hm-lbl">sustained local HTTP/1.1 bench on Linux i9</span>
         </div>
         <div class="hm-item">
-          <span class="hm-val">10.34 MiB</span>
-          <span class="hm-lbl">single native binary · zero runtime deps</span>
+          <span class="hm-val">9.36 MiB</span>
+          <span class="hm-lbl">headless native binary · zero gpu deps</span>
         </div>
       </div>
     </div>
@@ -140,10 +140,10 @@
     <section id="agent" class="bs-band">
       <div class="bs-band-inner">
         <div class="bs-rail">
-          <span class="rail-kicker">01 // 13-tool native mcp</span>
+          <span class="rail-kicker">01 // 17-tool native mcp</span>
           <h2>agent native</h2>
           <p>
-            send once, check the status, then pass the <code>response_id</code> to <code>coagula_inspect</code>. get a shape without samples, extract specific fields or resume a slice at <code>next_offset</code>. see the <a href="./llms.txt">agent guide</a>.
+            send once, check the status, then pass the <code>response_id</code> to <code>coagula_inspect</code>. use <code>--tools core</code> (7 tools, −57.1% wire size) or <code>--read-only</code> (8 tools, −66.9%) to trim context and auto-approve safe exploration. see the <a href="./llms.txt">agent guide</a>.
           </p>
           <div class="rail-pills" id="mcp-demo-tabs">
             <button type="button" class="rail-pill active" data-mcp="redact">
@@ -171,17 +171,21 @@
           </div>
 
           <div class="mcp-grid">
-            <div class="mcp-card"><code>coagula_request</code><p>Policy-checked HTTP/HTTPS returning <code>response_id</code> + compact shape/extract.</p></div>
+            <div class="mcp-card"><code>coagula_request</code><p>Policy-checked HTTP/HTTPS with <code>auth</code> &amp; <code>dry_run</code> returning <code>response_id</code> + shape/extract.</p></div>
+            <div class="mcp-card"><code>coagula_get</code><p>Read-only <code>GET</code>/<code>HEAD</code>/<code>OPTIONS</code> annotated <code>read_only=true</code> for safe auto-approval.</p></div>
             <div class="mcp-card"><code>coagula_inspect</code><p>Read cached shapes, headers and slices. Search or extract up to 32 paths within one byte budget.</p></div>
             <div class="mcp-card"><code>coagula_run_saved</code><p>Check placeholders and environment variables before sending a saved request.</p></div>
-            <div class="mcp-card"><code>coagula_bench</code><p>Measure throughput, status counts and <code>latency_us</code> percentiles within policy limits.</p></div>
-            <div class="mcp-card"><code>coagula_race</code><p><code>std.sync.Barrier</code> burst hunter clustering response equivalence classes.</p></div>
-            <div class="mcp-card"><code>coagula_workflow_run</code><p>Multi-step API workflows chaining secret tokens in-engine with assertions &amp; retries.</p></div>
-            <div class="mcp-card"><code>coagula_diff</code><p>Parallel staging-vs-prod JSON diff with auth headers &amp; <code>ignore_fields</code>.</p></div>
-            <div class="mcp-card"><code>coagula_graphql</code><p>GraphQL queries/mutations with JSON escaping, vars check &amp; error surfacing.</p></div>
-            <div class="mcp-card"><code>coagula_graphql_introspect</code><p>Compact <code>__schema</code> / <code>__type</code> explorer without 2 MB raw dumps.</p></div>
-            <div class="mcp-card"><code>coagula_history</code><p>Query shared WAL SQLite history across CLI, MCP, and workbench.</p></div>
-            <div class="mcp-card"><code>coagula_list_collection</code><p>Choose an <code>env</code> and check <code>needs_vars</code> before sending.</p></div>
+            <div class="mcp-card"><code>coagula_bench</code><p>Load-test HTTP/GraphQL with <code>auth</code> &amp; <code>dry_run</code>; report throughput, status counts &amp; <code>latency_us</code>.</p></div>
+            <div class="mcp-card"><code>coagula_race</code><p><code>std.sync.Barrier</code> burst hunter with <code>auth</code> &amp; <code>dry_run</code> clustering outcome groups.</p></div>
+            <div class="mcp-card"><code>coagula_workflow_run</code><p>Multi-step workflows with safe <code>from_response_id</code> recovery &amp; GraphQL error assertions.</p></div>
+            <div class="mcp-card"><code>coagula_diff</code><p>Parallel diff with <code>left_env</code>/<code>right_env</code>, <code>auth</code>, <code>ignore_fields</code> &amp; <code>dry_run</code>.</p></div>
+            <div class="mcp-card"><code>coagula_graphql</code><p>GraphQL queries/mutations with <code>auth</code>, <code>[graphql]</code> policy &amp; error surfacing.</p></div>
+            <div class="mcp-card"><code>coagula_graphql_query</code><p>Read-only GraphQL query rejecting mutations/subscriptions (<code>read_only=true</code>).</p></div>
+            <div class="mcp-card"><code>coagula_graphql_introspect</code><p>7-level <code>ofType</code> SDL explorer with deprecation info &amp; per-endpoint cache.</p></div>
+            <div class="mcp-card"><code>coagula_save_request</code><p>Persist verified requests atomically to <code>.coag.toml</code>; rejects literal secrets.</p></div>
+            <div class="mcp-card"><code>coagula_save_workflow</code><p>Persist verified workflows atomically to <code>.coag.toml</code>; rejects literal secrets.</p></div>
+            <div class="mcp-card"><code>coagula_history</code><p>Query shared WAL SQLite history across CLI, MCP, and TUI.</p></div>
+            <div class="mcp-card"><code>coagula_list_collection</code><p>Filtered discovery (<code>search</code>, <code>limit</code>, <code>cursor</code>) with <code>needs_vars</code> (−95.5% wire size).</p></div>
             <div class="mcp-card"><code>coagula_shape</code><p>Summarize JSON text. Use <code>show_samples: false</code> to omit example values.</p></div>
             <div class="mcp-card"><code>coagula_import_curl</code><p>Parse a curl command offline and mask common credentials.</p></div>
           </div>
@@ -378,14 +382,14 @@
       </div>
     </section>
 
-    <!-- BAND 7: V0.2.2 DESKTOP & TERMINAL -->
+    <!-- BAND 7: TERMINAL & ARCHIVED DESKTOP -->
     <section id="ui" class="bs-band">
       <div class="bs-band-inner">
         <div class="bs-rail">
-          <span class="rail-kicker">07 // v0.2.2 desktop &amp; terminal</span>
-          <h2>desktop &amp; terminal</h2>
+          <span class="rail-kicker">07 // terminal &amp; archived desktop</span>
+          <h2>terminal &amp; archived desktop</h2>
           <p>
-            The native GPU desktop ships in v0.2.2 and is being retired from <code>main</code> in v0.3 so Coagula can ship prebuilt headless Linux, macOS, and Windows binaries with zero GPU dependencies. <code>coagula tui</code> stays as a lightweight terminal Flight Recorder. See the <a href="https://github.com/Siyfion/coagula/blob/main/ROADMAP.md" target="_blank" rel="noopener">roadmap</a>.
+            <code>v0.3.0</code> ships headless on Linux (<code>x86_64</code>, <code>arm64</code>), macOS (<code>arm64</code>), and Windows (<code>x86_64</code>) with zero GPU dependencies. <code>coagula tui</code> remains for SSH and terminal supervision. The native GPU desktop screenshots below are from the archived <code>v0.2.2</code> release (<a href="https://github.com/Siyfion/Coagula/tree/desktop-archive" target="_blank" rel="noopener"><code>desktop-archive</code></a>).
           </p>
         </div>
 
@@ -441,7 +445,7 @@
           <span class="rail-kicker">08 // one binary</span>
           <h2>get coagula</h2>
           <p>
-            build v0.2.2 with <strong>Blood v0.0.26</strong>. tests need local loopback access. see the <a href="https://github.com/Siyfion/coagula/blob/main/ROADMAP.md" target="_blank" rel="noopener">roadmap</a> for upcoming prebuilt headless Linux binaries in v0.3.
+            grab prebuilt <strong>v0.3.0</strong> headless binaries from <a href="https://github.com/Siyfion/Coagula/releases" target="_blank" rel="noopener">GitHub Releases</a> (Linux <code>x86_64</code>/<code>arm64</code>, macOS <code>arm64</code>, Windows <code>x86_64</code>), or build from source with <strong>Blood v0.0.26</strong>. read <a href="https://github.com/Siyfion/Coagula/blob/main/SKILL.md" target="_blank" rel="noopener">SKILL.md</a> for CLI-first agent harnesses.
           </p>
         </div>
 
@@ -451,11 +455,11 @@
               <span class="stage-title">build &amp; verify from source</span>
               <button type="button" class="copy-btn" id="install-copy">copy</button>
             </div>
-            <pre class="qs-code" id="install-code" style="padding:0"><span class="prompt">$</span> git clone https://github.com/Siyfion/coagula.git
-<span class="prompt">$</span> cd coagula
+            <pre class="qs-code" id="install-code" style="padding:0"><span class="prompt">$</span> git clone https://github.com/Siyfion/Coagula.git
+<span class="prompt">$</span> cd Coagula
 <span class="prompt">$</span> blood check &amp;&amp; blood lint &amp;&amp; blood test
-<span class="prompt">$</span> blood build coagula.main -o coagula
-<span class="prompt">$</span> ./coagula mcp --policy coagula-policy.example.toml</pre>
+<span class="prompt">$</span> blood build coagula.main --release -o coagula
+<span class="prompt">$</span> ./coagula mcp --policy coagula-policy.example.toml --tools core</pre>
             <div class="notice-box">
               <strong>Development and staging</strong> · Blood's TLS and cryptography libraries are pre-alpha and unaudited. Review sensitive data before sharing it with an agent.
             </div>
@@ -480,6 +484,6 @@
     </div>
   </footer>
 
-  <script src="./app.js?v=7"></script>
+  <script src="./app.js?v=8"></script>
 </body>
 </html>

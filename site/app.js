@@ -165,7 +165,7 @@
   });
   wireCopy(document.getElementById('qs-copy'), () => qsSnippets[activeQs].raw);
   wireCopy(document.getElementById('install-copy'), () =>
-    'git clone https://github.com/Siyfion/coagula.git\ncd coagula\nblood check && blood lint && blood test\nblood build coagula.main -o coagula\n./coagula mcp --policy coagula-policy.example.toml'
+    'git clone https://github.com/Siyfion/Coagula.git\ncd Coagula\nblood check && blood lint && blood test\nblood build coagula.main --release -o coagula\n./coagula mcp --policy coagula-policy.example.toml --tools core'
   );
 
   // --- BAND 1: Interactive Benchmark Stage ---
@@ -260,44 +260,43 @@
 
   const linuxBench = {
     json: {
-      title: '19.46 MiB JSON · 150,000 records · Intel Core i9-14900K (CachyOS)',
+      title: '19.46 MiB JSON · 150,000 records · Coagula v0.3.0 (Linux i9-14900K)',
       sub: 'lower is faster · 11 interleaved rounds · includes startup and file read',
-      note: 'Zero-DOM scanner runs at 2.57 GiB/s (20.8× jq 1.8.2). Peak RSS was 26.9 MiB for Coagula vs 185.3 MiB for jq.',
-      badge: '20.8× jq',
+      note: 'Zero-DOM scanner runs in 6.24 ms (23.8× jq 1.8.2). Peak RSS was 24.3 MiB for Coagula vs 187.1 MiB for jq.',
+      badge: '23.8× jq',
       rows: [
-        { name: 'coagula shape', meta: 'Blood · zero-DOM', pct: 4.8, val: '7.40 ms', sub: '2.57 GiB/s · 26.9 MiB RSS', winner: true },
-        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 100, val: '153.69 ms', sub: '20.8× the elapsed time · 185.3 MiB RSS' },
+        { name: 'coagula shape', meta: 'Blood · zero-DOM', pct: 4.2, val: '6.24 ms', sub: 'min 5.84 ms · 24.3 MiB RSS', winner: true },
+        { name: 'jq 1.8.2', meta: 'C · DOM parse + walk', pct: 100, val: '148.27 ms', sub: '23.8× the elapsed time · 187.1 MiB RSS' },
       ]
     },
     load: {
       title: 'Sustained HTTP load (100,000 requests · concurrency 32)',
-      sub: 'higher req/s is better · median of 5 interleaved rounds · same local server',
-      note: '1.61× the throughput of oha 1.17.0 (official PGO build) on local HTTP/1.1 with 80-byte responses.',
-      badge: '2.06M/s',
+      sub: 'higher req/s is better · median of 5 rounds · local C keep-alive fixture',
+      note: 'Coagula v0.3.0 headless binary (range 861k–2.06M req/s, 100k/100k ok). oha 1.17.0 reference from v0.2.2 same-machine run.',
+      badge: '1.99M/s',
       rows: [
-        { name: 'coagula bench', meta: 'Blood · sharded event loops', pct: 100, val: '2,062,635 req/s', sub: 'p50 0.012 ms · p99 0.023 ms', winner: true },
-        { name: 'oha 1.17.0 (PGO)', meta: 'Rust · Tokio / Hyper', pct: 61.9, val: '1,277,254 req/s', sub: 'p50 0.018 ms · p99 0.083 ms' },
+        { name: 'coagula v0.3.0', meta: 'Blood · sharded event loops', pct: 100, val: '1,985,581 req/s', sub: 'p50 0.012 ms · p99 0.024 ms', winner: true },
+        { name: 'oha 1.17.0 (v0.2.2 ref)', meta: 'Rust · Tokio / Hyper (PGO)', pct: 64.3, val: '1,277,254 req/s', sub: 'p50 0.018 ms · p99 0.083 ms' },
       ]
     },
     get: {
       title: 'Single local HTTP GET (31 interleaved rounds)',
       sub: 'lower is faster · full process spawn + connect + response',
-      note: 'Each process fetched the same small response from the local C fixture on Linux 7.4.',
-      badge: '6.86 ms',
+      note: 'Coagula v0.3.0 headless binary vs curl 8.24.0 against the same local C fixture on CachyOS kernel 6.18.68-lts.',
+      badge: '4.17 ms',
       rows: [
-        { name: 'coagula GET', meta: 'Blood · all-in-one binary', pct: 43.9, val: '6.86 ms', sub: 'min 1.73 ms · 2.28× vs xh', winner: true },
-        { name: 'curl 8.24.0', meta: 'C · Arch/CachyOS system build', pct: 77.9, val: '12.17 ms', sub: 'min 6.58 ms' },
-        { name: 'xh 0.26.3', meta: 'Rust · HTTP CLI', pct: 100, val: '15.63 ms', sub: 'min 6.21 ms' },
+        { name: 'coagula GET', meta: 'Blood · headless binary', pct: 32.3, val: '4.17 ms', sub: 'min 0.94 ms · 3.1× vs curl', winner: true },
+        { name: 'curl 8.24.0', meta: 'C · Arch/CachyOS system build', pct: 100, val: '12.90 ms', sub: 'min 7.46 ms' },
       ]
     },
     size: {
-      title: 'All-in-one binary footprint vs separate tools',
-      sub: 'smaller is better · release -O3 binaries on disk',
-      note: 'CLI/TUI/MCP/load-bench/SQLite build (without optional wgpu-native v29 renderer); jq is dynamically linked.',
-      badge: '10.3 MiB',
+      title: 'Headless binary footprint (v0.3.0 vs v0.2.2)',
+      sub: 'smaller is better · release -O3 binary on disk',
+      note: 'Retiring pkg/ui cut the Linux x86-64 release binary by 0.98 MiB (−9.5%) and dropped deps from 30 → 21 with zero GPU libraries.',
+      badge: '9.36 MiB',
       rows: [
-        { name: 'coagula', meta: 'Blood · Linux x86-64', pct: 47, val: '10.34 MiB', sub: '53% smaller than CLI stack', winner: true },
-        { name: 'xh + oha + jq', meta: '3 Rust/C CLI tools', pct: 100, val: '22.00 MiB', sub: 'combined executable size' },
+        { name: 'coagula v0.3.0', meta: 'Linux x86-64 · headless', pct: 90.5, val: '9.36 MiB', sub: '9,812,032 B · −9.5% vs v0.2.2', winner: true },
+        { name: 'coagula v0.2.2', meta: 'Linux x86-64 · prior build', pct: 100, val: '10.34 MiB', sub: 'pre-headless cut' },
       ]
     }
   };
