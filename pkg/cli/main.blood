@@ -14,6 +14,8 @@ priv struct CliJsonResponse {
     pub body: str,
     @std.Json(omit_empty)
     pub truncated: Option<bool> = .None,
+    @std.Json(omit_empty)
+    pub response_id: Option<str> = .None,
 }
 
 priv fn write_out(text: str) needs { std.sys.Stdio } {
@@ -93,6 +95,7 @@ priv struct OutputFlags {
     pub extract: str = "",
     pub max_bytes: u64 = 0u64,
     pub save: bool = false,
+    pub store: bool = false,
     pub db: str = "coagula-history.db",
 }
 
@@ -109,6 +112,7 @@ priv fn OutputFlags.take(mut o: OutputFlags, flag: str, mut args: Args) -> bool 
         "-f" | "--fail" => o.fail_on_error = true
         "--no-color" => o.color = false
         "--save-history" => o.save = true
+        "--store" => o.store = true
         "--extract" => {
             o.extract = args.value(flag)?
             if o.extract.is_empty() { fail Usage { message: "--extract needs a nonempty path" } }
@@ -228,6 +232,7 @@ priv fn print_help(use_color: bool) needs { std.sys.Stdio } {
     out.push_str("  coagula save request|workflow <file> <name> Save request or workflow to .coag.toml\n")
     out.push_str("  coagula import curl \"<cmd>\" [--toml|--json] Convert curl command to Coagula\n")
     out.push_str("  coagula shape <file.json | -> [--depth 4]   Outline of keys and types\n")
+    out.push_str("  coagula inspect <ID|latest|list|prune>      Inspect a stored response offline\n")
     out.push_str("  coagula history [--search Q] [--limit 20]   Query redacted SQLite history\n")
     out.push_str("  coagula mcp [--policy file.toml] [--read-only] [--tools core|all]  Start stdio MCP server\n")
     out.push_str("  coagula tui [file.coag.toml]                Launch interactive Terminal UI\n\n")
@@ -254,6 +259,7 @@ priv fn print_help(use_color: bool) needs { std.sys.Stdio } {
     out.push_str("  --policy <FILE>      Load coagula-policy.toml egress policy for `mcp`\n")
     out.push_str("  --allow-private-ips  Allow localhost/RFC1918 targets in `mcp`\n")
     out.push_str("  --save-history       Persist scrubbed request to shared WAL SQLite history\n")
+    out.push_str("  --store              Persist scrubbed response body for `coagula inspect`\n")
     out.push_str("  --db <PATH>          SQLite history path (default: coagula-history.db)\n")
     out.push_str("  --no-color           Disable ANSI colors (also honors NO_COLOR)\n")
     out.push_str("\n")
@@ -265,7 +271,13 @@ priv fn print_help(use_color: bool) needs { std.sys.Stdio } {
 }
 
 /// Keep JSON output parseable even when only a prefix fits the requested budget.
-priv fn json_response(resp: coagula.core.ResponseData, text: [u8], max_bytes: u64, clipped: bool = false) -> str {
+priv fn json_response(
+    resp: coagula.core.ResponseData,
+    text: [u8],
+    max_bytes: u64,
+    clipped: bool = false,
+    response_id: Option<str> = .None,
+) -> str {
     let window = coagula.engine.response_window(text, 0u64, if max_bytes == 0u64 { text.len() } else { max_bytes })
     std.json.encode(CliJsonResponse {
         status: resp.status,
@@ -279,6 +291,7 @@ priv fn json_response(resp: coagula.core.ResponseData, text: [u8], max_bytes: u6
         headers: resp.headers.clone(),
         body: window.text,
         truncated: if clipped || window.end < text.len() { .Some(true) } else { .None },
+        response_id: response_id.clone(),
     })
 }
 
@@ -298,7 +311,11 @@ priv fn print_capped(text: str, max_bytes: u64) needs { std.sys.Stdio } {
 }
 
 /// Prints `resp` as `o` asks. Redaction has already happened in the engine.
-priv fn render_response_output(resp: coagula.core.ResponseData, o: OutputFlags) -> u8 needs { std.sys.Stdio, std.sys.Env } {
+priv fn render_response_output(
+    resp: coagula.core.ResponseData,
+    o: OutputFlags,
+    response_id: Option<str> = .None,
+) -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let err_color = o.color && default_color(2)
     let red = if err_color { "\x1b[1;38;2;225;29;72m" } else { "" }
     let ok = if err_color { "\x1b[1;38;2;34;197;94m" } else { "" }
@@ -313,9 +330,9 @@ priv fn render_response_output(resp: coagula.core.ResponseData, o: OutputFlags) 
     if machine {
         if o.json && !o.shape && o.extract.is_empty() {
             if resp.is_binary {
-                print_line(json_response(resp, "", 0u64))
+                print_line(json_response(resp, "", 0u64, false, response_id))
             } else {
-                print_line(json_response(resp, resp.body.view_of(), o.max_bytes))
+                print_line(json_response(resp, resp.body.view_of(), o.max_bytes, false, response_id))
             }
             return done
         }
@@ -343,8 +360,11 @@ priv fn render_response_output(resp: coagula.core.ResponseData, o: OutputFlags) 
             }
         }
         if o.json {
-            print_line(json_response(resp, text, o.max_bytes, clipped))
+            print_line(json_response(resp, text, o.max_bytes, clipped, response_id))
         } else {
+            if response_id is .Some(rid) {
+                std.sys.Stdio.eprintln("${dim}stored as $rid${reset}")
+            }
             if clipped { std.sys.Stdio.eprintln("coagula: shape truncated (--max-bytes)") }
             print_capped(text, o.max_bytes)
         }
@@ -354,7 +374,11 @@ priv fn render_response_output(resp: coagula.core.ResponseData, o: OutputFlags) 
     let st_col = if resp.status >= 200u16 && resp.status < 300u16 { ok } else { red }
     let dur = coagula.core.format_duration_ns(resp.timing.total_ns)
     let sz = coagula.core.format_bytes(resp.size_bytes)
-    std.sys.Stdio.eprintln("${st_col}${resp.status} ${resp.status_text}${reset}  ${dim}$dur  $sz${reset}")
+    let rid_note = match response_id {
+        .Some(rid) => "  [$rid]"
+        .None => ""
+    }
+    std.sys.Stdio.eprintln("${st_col}${resp.status} ${resp.status_text}${reset}  ${dim}$dur  $sz$rid_note${reset}")
     if resp.status == 200u16 && coagula.core.detect_graphql_errors(resp.body.view_of()) is .Some(_) {
         std.sys.Stdio.eprintln("${red}graphql errors present in response payload${reset}")
     }
@@ -374,20 +398,34 @@ priv fn render_response_output(resp: coagula.core.ResponseData, o: OutputFlags) 
     done
 }
 
-priv fn save_to_history(
+priv fn persist_cli_response(
     db_path: str,
+    save_history: bool,
+    store_body: bool,
     req: coagula.core.RequestSpec,
     resp: coagula.core.ResponseData,
     secrets: [str],
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if !save_history && !store_body {
+        return .None
+    }
+    let stored_id: Option<str> = .None
     try {
         provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-            coagula.engine.init_history_schema()?
-            coagula.engine.record_history_with_actor("cli", req, resp, secrets)?
+            if save_history {
+                coagula.engine.init_history_schema()?
+                coagula.engine.record_history_with_actor("cli", req, resp, secrets)?
+            }
+            if store_body {
+                coagula.engine.init_store_schema()?
+                let sid = coagula.engine.store_response_durable("cli", resp.clone(), .Some(req.clone()), secrets)?
+                stored_id = .Some(sid)
+            }
         }
     } catch {
-        e => std.sys.Stdio.eprintln("coagula: history warning: $e")
+        e => std.sys.Stdio.eprintln("coagula: store/history warning: $e")
     }
+    stored_id
 }
 
 /// Sends `req` once and prints the answer.
@@ -398,12 +436,8 @@ priv fn send_and_print(
     let resp = try { coagula.engine.execute_request(req)? } catch {
         e => return complain(e.describe())
     }
-    // Show the response first: closing the history database waits for the disk.
-    let rc = render_response_output(resp, o)
-    if o.save {
-        save_to_history(o.db, req, resp, coagula.core.extract_request_secrets(req).view_of())
-    }
-    rc
+    let rid = persist_cli_response(o.db, o.save, o.store, req, resp, coagula.core.extract_request_secrets(req).view_of())
+    render_response_output(resp, o, rid)
 }
 
 priv fn cmd_http(
@@ -555,11 +589,8 @@ priv fn cmd_run(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio, std.sy
     if outcome.missing_vars.len() > 0u64 {
         std.sys.Stdio.eprintln("coagula: warning: placeholders without a value: ${coagula.core.join_comma(outcome.missing_vars.view_of())}")
     }
-    let rc = render_response_output(outcome.response, o)
-    if o.save {
-        save_to_history(o.db, outcome.scrubbed_request, outcome.response, outcome.secrets_used.view_of())
-    }
-    rc
+    let rid = persist_cli_response(o.db, o.save, o.store, outcome.scrubbed_request, outcome.response, outcome.secrets_used.view_of())
+    render_response_output(outcome.response, o, rid)
 }
 
 priv fn cmd_bench(mut args: Args) -> u8 needs {
@@ -1154,6 +1185,242 @@ priv fn cmd_save(raw_args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } fail
     0u8
 }
 
+@derive(std.Json)
+priv struct CliInspectExtractItem {
+    pub path: str,
+    @std.Json(omit_empty)
+    pub value: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub error: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct CliInspectOut {
+    pub response_id: str,
+    @std.Json(omit_empty)
+    pub output: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub headers: Option<Map<str, str>> = .None,
+    @std.Json(omit_empty)
+    pub hits: Option<Vec<coagula.engine.SearchHit>> = .None,
+    @std.Json(omit_empty)
+    pub total_matches: Option<u64> = .None,
+    @std.Json(omit_empty)
+    pub results: Option<Vec<CliInspectExtractItem>> = .None,
+    @std.Json(omit_empty)
+    pub next_offset: Option<u64> = .None,
+    @std.Json(omit_empty)
+    pub truncated: Option<bool> = .None,
+}
+
+@derive(Copy, std.Json)
+priv struct CliPruneOut {
+    pub pruned: u64,
+}
+
+priv fn cmd_inspect(mut args: Args) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Usage } {
+    let usage = "usage: coagula inspect <ID|latest|list|prune> [--shape|--no-samples|--extract PATH|--search PAT|--slice OFF:LEN|--headers] [--depth 4] [--max-bytes N] [--limit 32] [--db PATH] [--json]"
+    let target = args.next() ?? fail Usage { message: usage }
+    let db_path = "coagula-history.db"
+    let json_out = !std.sys.Stdio.is_tty(1)
+    let want_headers = false
+    let want_shape = false
+    let show_samples = true
+    let depth: u64 = 4u64
+    let max_bytes: u64 = 0u64
+    let limit: u64 = 32u64
+    let search_pat = ""
+    let slice_spec = ""
+    let extracts: Vec<str> = []
+    while args.next() is .Some(a) {
+        match a {
+            "--db" => db_path = args.value(a)?
+            "--json" => json_out = true
+            "--headers" | "-i" => want_headers = true
+            "--shape" => want_shape = true
+            "--no-samples" => {
+                show_samples = false
+                want_shape = true
+            }
+            "--depth" => depth = args.number(a)?
+            "--max-bytes" => max_bytes = args.number(a)?
+            "--limit" => limit = args.number(a)?
+            "--search" => search_pat = args.value(a)?
+            "--slice" => slice_spec = args.value(a)?
+            "--extract" => {
+                let p = args.value(a)?
+                if p.len() == 0u64 {
+                    fail Usage { message: "--extract needs a nonempty path" }
+                }
+                try { coagula.core.check_json_path(p)? } catch {
+                    e => fail Usage { message: e.describe() }
+                }
+                extracts.push(p)
+            }
+            _ => fail unknown_flag(a)
+        }
+    }
+    let cap = if max_bytes == 0u64 { 65536u64 } else { max_bytes }
+    if target == "list" {
+        return try {
+            provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
+                coagula.engine.init_store_schema()?
+                let rows = coagula.engine.list_stored_responses(limit.to_i64())?
+                if json_out {
+                    print_line(std.json.encode(rows))
+                } else if rows.len() == 0u64 {
+                    std.sys.Stdio.eprintln("coagula: no stored responses in '$db_path'")
+                } else {
+                    for r in rows {
+                        print_line("${r.response_id}  ${r.status}  ${coagula.core.format_bytes(r.size_bytes)}  ${r.url}")
+                    }
+                }
+                0u8
+            }
+        } catch {
+            e => complain("cannot read stored responses from '$db_path': $e")
+        }
+    }
+    if target == "prune" {
+        return try {
+            provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
+                coagula.engine.init_store_schema()?
+                let n = coagula.engine.prune_stored_responses()?
+                if json_out {
+                    print_line(std.json.encode(CliPruneOut { pruned: n }))
+                } else {
+                    print_line("pruned $n expired response(s)")
+                }
+                0u8
+            }
+        } catch {
+            e => complain("cannot prune '$db_path': $e")
+        }
+    }
+
+    let entry_opt: Option<coagula.engine.CachedEntry> = try {
+        provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
+            coagula.engine.init_store_schema()?
+            coagula.engine.load_stored_response(target)?
+        }
+    } catch {
+        e => return complain("cannot open response store '$db_path': $e")
+    }
+    let entry = entry_opt ?? return complain("no stored response '$target' in '$db_path'. Run a request with --store first, or run `coagula inspect list --db $db_path`.")
+    let resp = entry.response
+    let out = CliInspectOut { response_id: entry.id.clone() }
+    if want_headers {
+        let hmap: Map<str, str> = Map.new<str, str>()
+        for h in resp.headers {
+            hmap.insert(coagula.core.ascii_lower(h.name), h.value.clone())
+        }
+        out.headers = .Some(hmap)
+        if json_out {
+            print_line(std.json.encode(out))
+        } else {
+            for h in resp.headers {
+                print_line("${h.name}: ${h.value}")
+            }
+        }
+        return 0u8
+    }
+    if resp.is_binary {
+        return complain("${entry.id} has a binary body (${resp.size_bytes} bytes). Only --headers works on it.")
+    }
+    if search_pat.len() > 0u64 {
+        let found = coagula.engine.search_response(resp.body_text(), search_pat, 25u64, cap)
+        out.total_matches = .Some(found.total)
+        if json_out {
+            out.hits = .Some(found.hits)
+            print_line(std.json.encode(out))
+        } else {
+            for h in found.hits {
+                print_line("[${h.offset}] ${h.text}")
+            }
+        }
+        return 0u8
+    }
+    if slice_spec.len() > 0u64 {
+        let pair = try { std.text.split_once(slice_spec, ":")? } catch {
+            std.NotFound { .. } => fail Usage { message: "--slice expects OFFSET:LEN (e.g. 0:1024)" }
+        }
+        let off = std.num.parse_u64(pair.before) ?? fail Usage { message: "invalid slice offset '${pair.before}'" }
+        let len = std.num.parse_u64(pair.after) ?? fail Usage { message: "invalid slice length '${pair.after}'" }
+        let win = coagula.engine.response_window(resp.body.view_of(), off, std.num.min(cap, len))
+        out.output = .Some(win.text.clone())
+        if win.end < resp.body.len() {
+            out.next_offset = .Some(win.end)
+        }
+        if json_out {
+            print_line(std.json.encode(out))
+        } else {
+            print_line(win.text)
+        }
+        return 0u8
+    }
+    if extracts.len() > 0u64 {
+        if extracts.len() > 32u64 {
+            return complain("use at most 32 --extract paths per inspection")
+        }
+        let items: Vec<CliInspectExtractItem> = []
+        let remaining = cap
+        for p in extracts {
+            if remaining == 0u64 {
+                out.truncated = .Some(true)
+                break
+            }
+            let extracted: Result<str, coagula.core.ExtractError> = try {
+                .Ok(coagula.core.extract_json_path(resp.body.view_of(), p)?)
+            } catch {
+                e => .Err(e)
+            }
+            match extracted {
+                .Ok(val) => {
+                    let cut = coagula.engine.response_window(val, 0u64, remaining)
+                    if cut.end < val.len() {
+                        out.truncated = .Some(true)
+                    }
+                    remaining -= std.num.min(remaining, cut.text.len())
+                    items.push(CliInspectExtractItem { path: p.clone(), value: .Some(cut.text) })
+                }
+                .Err(e) => items.push(CliInspectExtractItem { path: p.clone(), error: .Some(e.describe()) })
+            }
+        }
+        if json_out {
+            out.results = .Some(items)
+            print_line(std.json.encode(out))
+        } else {
+            for it in items {
+                match it.value {
+                    .Some(v) => print_line(v)
+                    .None => std.sys.Stdio.eprintln("${it.path}: ${it.error ?? "error"}")
+                }
+            }
+        }
+        return 0u8
+    }
+    let _ = want_shape
+    let preview = try {
+        coagula.core.shape_preview(resp.body.view_of(), coagula.core.ShapeOptions {
+            max_depth: depth,
+            max_output_bytes: max_bytes,
+            show_samples,
+        })?
+    } catch {
+        e => return complain("stored response '${entry.id}' is not JSON: ${e.format()}")
+    }
+    out.output = .Some(preview.text.clone())
+    if preview.truncated {
+        out.truncated = .Some(true)
+    }
+    if json_out {
+        print_line(std.json.encode(out))
+    } else {
+        print_capped(preview.text, max_bytes)
+    }
+    0u8
+}
+
 priv fn cmd_history(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let db_path = "coagula-history.db"
     let search = ""
@@ -1464,6 +1731,7 @@ pub fn main() -> u8 {
                 "list" => return provide { std.sys.SystemFs } { cmd_list(args.view_of())? }
                 "save" => return provide { std.sys.SystemFs } { cmd_save(args.view_of())? }
                 "shape" => return provide { std.sys.SystemFs, std.tasks.PoolTasks } { cmd_shape(args.view_of()) }
+                "inspect" => return provide { std.sys.SystemFs, std.sys.Clock.Live } { cmd_inspect(mut Args { items: args, at: 1u64 })? }
                 "history" => return provide { std.sys.SystemFs, std.sys.Clock.Live } { cmd_history(args.view_of()) }
                 _ => ()
             }

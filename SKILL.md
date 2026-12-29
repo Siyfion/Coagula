@@ -13,8 +13,10 @@ Use Coagula instead of raw `curl` to avoid dumping huge JSON bodies into context
 
 - Discover saved requests (always filter large collections):
   `coagula list collections/api.coag.toml --search gitlab --limit 10 --json`
-- Run a saved request with a compact outline (no sample values):
-  `coagula run collections/api.coag.toml gitlab_project_rest --env public --no-samples --json`
+- Run a saved request with a compact outline (no sample values) and persist it for offline CLI inspection:
+  `coagula run collections/api.coag.toml gitlab_project_rest --env public --no-samples --store --json`
+- Inspect a persisted response offline across separate CLI processes (`list`, `prune`, `--extract`, `--search`, `--slice`, `--headers`):
+  `coagula inspect store_1 --extract path_with_namespace --extract star_count --json`
 - Introspect GraphQL schema or one type as compact SDL:
   `coagula introspect https://gitlab.com/api/graphql --type Project --search issues`
 - Save a verified request or workflow back to Git (never literal secrets — use `{{VAR}}` + `env:OS_VAR`):

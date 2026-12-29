@@ -1116,3 +1116,45 @@ test "read-only exploration tools, read-only profile enforcement, and slim core 
         assert http.ClientStubCtrl.request_count() == 4u64
     }
 }
+
+test "mcp durable store enables cross-session inspect with zero extra HTTP calls and honors no_persist_hosts" {
+    let cfg = http.ClientStubConfig.empty()
+    let r1 = http.StubRoute.text(.Get, .Exact { path: "/durable/item" }, 200u16, r#"{"id":7,"name":"coagula","token":"tok_durable_secret"}"#)
+    let r2 = http.StubRoute.text(.Get, .Exact { path: "/ephemeral/item" }, 200u16, r#"{"id":8,"name":"temp"}"#)
+    let cfg = cfg.with_route(move r1)
+    let cfg = cfg.with_route(move r2)
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(cfg), sql.sqlite.Memory } {
+        let session = init_test_session()?
+        let pol = coagula.core.EgressPolicy.mcp_default()
+        pol.store_persist = true
+        pol.store_no_persist_hosts = ["no-store.example.com"]
+
+        // Session A fetches once -> persisted as store_1
+        let rt_a = Runtime.new(pol, "mem")
+        let fetch_res = agent_call(mut session, mut rt_a, 500u64, "get", r#"{"url":"https://api.example.com/durable/item","mode":"shape","show_samples":false}"#)
+        assert !fetch_res.0
+        assert fetch_res.1.contains("\"response_id\":\"store_1\"")
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        // Host in no_persist_hosts stays in-memory only as resp_1
+        let eph_res = agent_call(mut session, mut rt_a, 501u64, "get", r#"{"url":"https://no-store.example.com/ephemeral/item","mode":"shape"}"#)
+        assert !eph_res.0
+        assert eph_res.1.contains("\"response_id\":\"resp_1\"")
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // Fresh Session B (empty in-memory cache) inspects store_1 offline -> STILL only 2 HTTP calls!
+        let rt_b = Runtime.new(pol, "mem")
+        assert rt_b.cache.entries.len() == 0u64
+        let list_res = agent_call(mut session, mut rt_b, 502u64, "inspect", r#"{"op":"list"}"#)
+        assert !list_res.0
+        assert list_res.1.contains("\"response_id\":\"store_1\"")
+        assert !list_res.1.contains("\"response_id\":\"resp_1\"")
+
+        let insp = agent_call(mut session, mut rt_b, 503u64, "inspect", r#"{"response_id":"store_1","op":"extract","paths":["name","token"]}"#)
+        assert !insp.0
+        assert insp.1.contains("coagula")
+        assert !insp.1.contains("tok_durable_secret")
+        assert http.ClientStubCtrl.request_count() == 2u64
+    }
+}

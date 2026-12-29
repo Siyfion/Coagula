@@ -23,6 +23,10 @@ pub struct EgressPolicy {
     pub allow_graphql_mutations: bool = true,
     pub allowed_graphql_operations: Vec<str> = [],
     pub max_graphql_depth: u64 = 0u64,
+    pub store_persist: bool = false,
+    pub store_max_bytes: u64 = 67108864u64,
+    pub store_ttl_hours: u64 = 24u64,
+    pub store_no_persist_hosts: Vec<str> = [],
 }
 
 /// Safe default for untrusted / AI-driven MCP sessions:
@@ -40,6 +44,7 @@ pub fn EgressPolicy.local_dev() -> EgressPolicy {
         max_bench_requests: 1000000u64,
         max_bench_concurrency: 1024u64,
         allow_collection_writes: true,
+        store_persist: true,
     }
 }
 
@@ -701,6 +706,43 @@ priv fn policy_count(key: str, v: toml.Value) -> u64 fails { PolicyError } {
     0u64
 }
 
+priv fn policy_u64_nonneg(key: str, v: toml.Value) -> u64 fails { PolicyError } {
+    if v is .Int { v: n } {
+        if n >= 0i64 {
+            return n.to_u64()
+        }
+    }
+    bad_policy(key, "a whole number 0 or above")?
+    0u64
+}
+
+/// Checks whether durable cross-process response persistence is allowed for `url`.
+pub fn policy_allows_persist(policy: EgressPolicy, url: str) -> bool {
+    if !policy.store_persist {
+        return false
+    }
+    let host = try { extract_url_host(url)? } catch {
+        PolicyError.InvalidUrl { .. }
+        | PolicyError.CloudMetadataBlocked { .. }
+        | PolicyError.PrivateIpDenied { .. }
+        | PolicyError.BlockedHost { .. }
+        | PolicyError.MethodDenied { .. }
+        | PolicyError.GraphQlDenied { .. }
+        | PolicyError.SecretExfiltrationBlocked { .. }
+        | PolicyError.PathOutsideWorkspace { .. }
+        | PolicyError.CollectionWriteDenied
+        | PolicyError.InvalidCollectionPath { .. }
+        | PolicyError.BenchCapExceeded { .. }
+        | PolicyError.InvalidPolicy { .. } => return false
+    }
+    for pat in policy.store_no_persist_hosts {
+        if host_matches_pattern(host, pat) {
+            return false
+        }
+    }
+    true
+}
+
 priv fn policy_strings(key: str, v: toml.Value) -> Vec<str> fails { PolicyError } {
     let out: Vec<str> = []
     if v is .Array { items } {
@@ -731,7 +773,7 @@ pub fn parse_policy_toml(src: str) -> EgressPolicy fails { PolicyError } {
     for section in sections {
         let entries = match section.value {
             .Table { entries } => entries.clone()
-            _ => fail .InvalidPolicy { message: "unknown setting '${section.key}' outside a section; expected [egress], [bench], [graphql] or [secrets]" }
+            _ => fail .InvalidPolicy { message: "unknown setting '${section.key}' outside a section; expected [egress], [bench], [graphql], [store] or [secrets]" }
         }
         for e in entries {
             let key = "${section.key}.${e.key}"
@@ -757,6 +799,13 @@ pub fn parse_policy_toml(src: str) -> EgressPolicy fails { PolicyError } {
                     "max_depth" => pol.max_graphql_depth = policy_count(key, e.value)?
                     _ => fail .InvalidPolicy { message: "unknown key '$key'" }
                 }
+                "store" => match e.key {
+                    "persist" => pol.store_persist = policy_bool(key, e.value)?
+                    "max_bytes" => pol.store_max_bytes = policy_count(key, e.value)?
+                    "ttl_hours" => pol.store_ttl_hours = policy_u64_nonneg(key, e.value)?
+                    "no_persist_hosts" => pol.store_no_persist_hosts = policy_strings(key, e.value)?
+                    _ => fail .InvalidPolicy { message: "unknown key '$key'" }
+                }
                 "secrets" => pol.secret_rules.push(SecretRule {
                     env_var: e.key.clone(),
                     allowed_hosts: policy_strings(key, e.value)?,
@@ -764,8 +813,8 @@ pub fn parse_policy_toml(src: str) -> EgressPolicy fails { PolicyError } {
                 _ => ()
             }
         }
-        if section.key != "egress" && section.key != "bench" && section.key != "graphql" && section.key != "secrets" {
-            fail .InvalidPolicy { message: "unknown section [${section.key}]; expected [egress], [bench], [graphql] or [secrets]" }
+        if section.key != "egress" && section.key != "bench" && section.key != "graphql" && section.key != "store" && section.key != "secrets" {
+            fail .InvalidPolicy { message: "unknown section [${section.key}]; expected [egress], [bench], [graphql], [store] or [secrets]" }
         }
     }
     pol
