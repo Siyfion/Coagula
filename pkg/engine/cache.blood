@@ -64,15 +64,26 @@ pub fn scrub_response_for_cache(
     clean
 }
 
-/// Keeps `response` (and optional scrubbed `request`) and returns its id, dropping the oldest entries once a limit is passed.
-pub fn ResponseCache.store_with_request(
+/// Stores `response` under an explicit handle (e.g. a durable `store_<id>`) without advancing `next_seq`.
+pub fn ResponseCache.store_with_id(
     mut c: ResponseCache,
+    id: str,
     move response: coagula.core.ResponseData,
     request: Option<coagula.core.RequestSpec>,
 ) -> str {
-    let id = "resp_${c.next_seq}"
-    c.next_seq += 1u64
-    c.entries.push(CachedEntry { id: id.clone(), response, request: request.clone() })
+    // Replace existing slot if already present under the same id.
+    let existing: Option<u64> = .None
+    for i in 0..c.entries.len() {
+        if c.entries[i].id == id {
+            existing = .Some(i)
+            break
+        }
+    }
+    if existing is .Some(idx) {
+        c.entries[idx] = CachedEntry { id: id.clone(), response, request: request.clone() }
+    } else {
+        c.entries.push(CachedEntry { id: id.clone(), response, request: request.clone() })
+    }
     let total = cache_total_bytes(c.entries.view_of())
     let n = c.entries.len()
     let drop: u64 = 0u64
@@ -84,7 +95,18 @@ pub fn ResponseCache.store_with_request(
         let i: u64 = 0u64
         c.entries.retain({ _e => i += 1u64; i > drop })
     }
-    id
+    id.clone()
+}
+
+/// Keeps `response` (and optional scrubbed `request`) and returns its id, dropping the oldest entries once a limit is passed.
+pub fn ResponseCache.store_with_request(
+    mut c: ResponseCache,
+    move response: coagula.core.ResponseData,
+    request: Option<coagula.core.RequestSpec>,
+) -> str {
+    let id = "resp_${c.next_seq}"
+    c.next_seq += 1u64
+    c.store_with_id(id, move response, request)
 }
 
 /// Keeps `response` and returns its id, dropping the oldest entries once a limit is passed.

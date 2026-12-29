@@ -442,3 +442,28 @@ pub fn bench_literal_secret_scan(mut b: std.perf.Bencher) -> u64 {
     }
     total
 }
+
+test "store policy parsing and no_persist_hosts opt-out" {
+    let def = EgressPolicy.mcp_default()
+    assert !def.store_persist
+    assert !policy_allows_persist(def, "https://api.example.com/v1")
+
+    let pol = parse_policy_toml("[store]\npersist = true\nmax_bytes = 2048\nttl_hours = 0\nno_persist_hosts = [\"auth.example.com\", \"*.internal.test\"]\n")?
+    assert pol.store_persist
+    assert pol.store_max_bytes == 2048u64
+    assert pol.store_ttl_hours == 0u64
+    assert policy_allows_persist(pol, "https://api.example.com/items")
+    assert !policy_allows_persist(pol, "https://auth.example.com/login")
+    assert !policy_allows_persist(pol, "https://svc.internal.test/secret")
+
+    for bad in ["[store]\nunknown_key = true\n", "[store]\npersist = \"yes\"\n", "[store]\nmax_bytes = 0\n", "[store]\nttl_hours = -1\n"] {
+        let rejected = try {
+            let _ = parse_policy_toml(bad)?
+            false
+        } catch {
+            PolicyError.InvalidPolicy { .. } => true
+            PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.GraphQlDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.CollectionWriteDenied | PolicyError.InvalidCollectionPath { .. } | PolicyError.BenchCapExceeded { .. } => false
+        }
+        assert rejected
+    }
+}

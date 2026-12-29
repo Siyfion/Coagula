@@ -1,0 +1,269 @@
+namespace coagula.engine
+
+@derive(Copy, sql.Row)
+priv struct IdRow {
+    pub id: i64,
+}
+
+@derive(Copy, sql.Row)
+priv struct CountRow {
+    pub cnt: i64,
+}
+
+@derive(Copy, sql.Row)
+priv struct SizeRow {
+    pub id: i64,
+    pub size_bytes: i64,
+}
+
+@derive(sql.Row)
+priv struct StoredResponseRow {
+    pub id: i64,
+    pub url: str,
+    pub status: i64,
+    pub status_text: str,
+    pub headers_json: str,
+    pub body: Vec<u8>,
+    pub size_bytes: i64,
+    pub is_binary: i64,
+    pub request_json: str,
+}
+
+@derive(sql.Row)
+priv struct StoredMetaRow {
+    pub id: i64,
+    pub status: i64,
+    pub url: str,
+    pub size_bytes: i64,
+    pub is_binary: i64,
+}
+
+/// Computes the lowercase 64-character hex SHA-256 digest of `data`.
+pub fn sha256_hex(data: [u8]) -> str {
+    let digest = std.crypto.sha256(data)
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    let hex: [u8] = "0123456789abcdef"
+    for i in 0..32u64 {
+        let b = digest[i].to_u64()
+        out.push_byte(hex[(b >> 4u64) & 15u64])
+        out.push_byte(hex[b & 15u64])
+    }
+    out.into_str() ?? ""
+}
+
+/// Initializes the content-addressed durable response store tables alongside `history`.
+pub fn init_store_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(
+        "CREATE TABLE IF NOT EXISTS response_blobs (sha256 TEXT PRIMARY KEY, body BLOB NOT NULL, size_bytes INTEGER NOT NULL)"
+    )?
+    sql.exec_script(
+        "CREATE TABLE IF NOT EXISTS stored_responses (id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL DEFAULT 'cli', method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER NOT NULL, status_text TEXT NOT NULL DEFAULT '', headers_json TEXT NOT NULL DEFAULT '[]', body_sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, is_binary INTEGER NOT NULL DEFAULT 0, request_json TEXT NOT NULL DEFAULT '', created_ns INTEGER NOT NULL, expires_ns INTEGER NOT NULL DEFAULT 0)"
+    )?
+}
+
+priv fn gc_orphan_blobs() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "DELETE FROM response_blobs WHERE sha256 NOT IN (SELECT DISTINCT body_sha256 FROM stored_responses)",
+        [],
+    )?
+}
+
+/// Removes expired `stored_responses` rows and garbage-collects unreferenced `response_blobs`.
+pub fn prune_stored_responses() -> u64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now_ns = std.sys.Clock.wall().ns
+    let deleted = sql.exec(
+        "DELETE FROM stored_responses WHERE expires_ns > 0 AND expires_ns <= ?",
+        [sql.int(now_ns)],
+    )?
+    if deleted > 0i64 {
+        gc_orphan_blobs()?
+    }
+    if deleted > 0i64 { deleted.to_u64() } else { 0u64 }
+}
+
+/// Scrubs `resp` (and optional `req`), stores the body content-addressed by SHA-256 in
+/// `response_blobs`, inserts metadata into `stored_responses`, enforces TTL and `max_bytes`
+/// FIFO eviction, and returns the durable handle `"store_<id>"`.
+pub fn store_response_durable(
+    actor: str,
+    move resp: coagula.core.ResponseData,
+    req: Option<coagula.core.RequestSpec>,
+    secrets: [str],
+    max_bytes: u64 = 67108864u64,
+    ttl_hours: u64 = 24u64,
+) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let all_secrets: Vec<str> = Vec.with_capacity<str>(secrets.len() + 2u64)
+    for s in secrets {
+        all_secrets.push(s.clone())
+    }
+    let method_str = "GET"
+    let request_json = ""
+    if req is .Some(r) {
+        for s in coagula.core.extract_request_secrets(r) {
+            all_secrets.push(s.clone())
+        }
+        let safe_req = coagula.core.scrub_request(r, all_secrets.view_of())
+        safe_req.url = coagula.core.redact_url_credentials(safe_req.url)
+        method_str = safe_req.method.as_str()
+        request_json = std.json.encode(safe_req)
+    }
+    let clean = scrub_response_for_cache(move resp, all_secrets.view_of())
+    let _ = prune_stored_responses()?
+
+    let body_bytes = clean.body.view_of()
+    let body_size = clean.body.len()
+    let sha = sha256_hex(body_bytes)
+    let _ = sql.exec(
+        "INSERT OR IGNORE INTO response_blobs (sha256, body, size_bytes) VALUES (?, ?, ?)",
+        [sql.text(sha), sql.bytes(body_bytes), sql.int(body_size.to_i64())],
+    )?
+
+    let headers_json = std.json.encode(clean.headers)
+    let now_ns = std.sys.Clock.wall().ns
+    let expires_ns: i64 = if ttl_hours == 0u64 {
+        0i64
+    } else {
+        now_ns + (ttl_hours * 3600u64 * 1000000000u64).to_i64()
+    }
+    let _ = sql.exec(
+        "INSERT INTO stored_responses (actor, method, url, status, status_text, headers_json, body_sha256, size_bytes, is_binary, request_json, created_ns, expires_ns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            sql.text(actor),
+            sql.text(method_str),
+            sql.text(clean.url),
+            sql.int(clean.status.to_i64()),
+            sql.text(clean.status_text),
+            sql.text(headers_json),
+            sql.text(sha),
+            sql.int(body_size.to_i64()),
+            sql.int(if clean.is_binary { 1i64 } else { 0i64 }),
+            sql.text(request_json),
+            sql.int(now_ns),
+            sql.int(expires_ns),
+        ],
+    )?
+
+    let id_rows = sql.query_as<IdRow>("SELECT last_insert_rowid() AS id", [])?
+    let new_id = if id_rows.len() > 0u64 { id_rows[0].id } else { 0i64 }
+
+    // Enforce max_bytes cap (always keep the newest entry just inserted).
+    let rows = sql.query_as<SizeRow>(
+        "SELECT id, size_bytes FROM stored_responses ORDER BY id ASC",
+        [],
+    )?
+    let total: u64 = 0u64
+    for r in rows {
+        if r.size_bytes > 0i64 {
+            total += r.size_bytes.to_u64()
+        }
+    }
+    let evicted = false
+    for r in rows {
+        if r.id == new_id || total <= max_bytes {
+            break
+        }
+        let _ = sql.exec("DELETE FROM stored_responses WHERE id = ?", [sql.int(r.id)])?
+        if r.size_bytes > 0i64 && total >= r.size_bytes.to_u64() {
+            total -= r.size_bytes.to_u64()
+        } else {
+            total = 0u64
+        }
+        evicted = true
+    }
+    if evicted {
+        gc_orphan_blobs()?
+    }
+    "store_${new_id}"
+}
+
+priv fn parse_store_id(id: str) -> Option<i64> {
+    if !id.starts_with("store_") {
+        return .None
+    }
+    let b: [u8] = id
+    let suffix = std.text.from_utf8_slice(b[6..b.len()]) ?? ""
+    let n = std.num.parse_u64(suffix) ?? 0u64
+    if n == 0u64 {
+        return .None
+    }
+    .Some(n.to_i64())
+}
+
+/// Loads a persisted response by `"store_<id>"` or `"latest"` (or empty string).
+/// Returns `.None` if missing or expired.
+pub fn load_stored_response(id: str) -> Option<CachedEntry> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let _ = prune_stored_responses()?
+    let rows = if id.len() == 0u64 || id == "latest" {
+        sql.query_as<StoredResponseRow>(
+            "SELECT r.id, r.url, r.status, r.status_text, r.headers_json, b.body, r.size_bytes, r.is_binary, r.request_json FROM stored_responses r JOIN response_blobs b ON b.sha256 = r.body_sha256 ORDER BY r.id DESC LIMIT 1",
+            [],
+        )?
+    } else if parse_store_id(id) is .Some(row_id) {
+        sql.query_as<StoredResponseRow>(
+            "SELECT r.id, r.url, r.status, r.status_text, r.headers_json, b.body, r.size_bytes, r.is_binary, r.request_json FROM stored_responses r JOIN response_blobs b ON b.sha256 = r.body_sha256 WHERE r.id = ? LIMIT 1",
+            [sql.int(row_id)],
+        )?
+    } else {
+        return .None
+    }
+    if rows.len() == 0u64 {
+        return .None
+    }
+    let row = rows[0].clone()
+    let headers: Vec<coagula.core.Header> = try {
+        std.json.decode<Vec<coagula.core.Header>>(row.headers_json)?
+    } catch {
+        std.json.Bad { .. } => []
+    }
+    let req_opt: Option<coagula.core.RequestSpec> = if row.request_json.len() > 0u64 {
+        try {
+            .Some(std.json.decode<coagula.core.RequestSpec>(row.request_json)?)
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+    } else {
+        .None
+    }
+    let size_u = if row.size_bytes > 0i64 { row.size_bytes.to_u64() } else { row.body.len() }
+    let resp = coagula.core.ResponseData {
+        status: row.status.to_u16(),
+        status_text: row.status_text,
+        headers,
+        body: row.body,
+        timing: coagula.core.Timing {},
+        size_bytes: size_u,
+        url: row.url,
+        is_binary: row.is_binary != 0i64,
+    }
+    .Some(CachedEntry {
+        id: "store_${row.id}",
+        response: resp,
+        request: req_opt,
+    })
+}
+
+/// Lists newest persisted responses (metadata only, bodies remain on disk).
+pub fn list_stored_responses(limit: i64 = 32i64) -> Vec<CachedResponseMeta> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let _ = prune_stored_responses()?
+    let rows = sql.query_as<StoredMetaRow>(
+        "SELECT id, status, url, size_bytes, is_binary FROM stored_responses ORDER BY id DESC LIMIT ?",
+        [sql.int(limit)],
+    )?
+    let out: Vec<CachedResponseMeta> = []
+    for r in rows {
+        out.push(CachedResponseMeta {
+            response_id: "store_${r.id}",
+            status: r.status.to_u16(),
+            url: r.url.clone(),
+            size_bytes: if r.size_bytes > 0i64 { r.size_bytes.to_u64() } else { 0u64 },
+            is_binary: r.is_binary != 0i64,
+        })
+    }
+    out
+}
+
+/// Returns the number of unique deduplicated blobs currently in `response_blobs`.
+pub fn count_stored_blobs() -> u64 needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<CountRow>("SELECT COUNT(*) AS cnt FROM response_blobs", [])?
+    if rows.len() > 0u64 && rows[0].cnt > 0i64 { rows[0].cnt.to_u64() } else { 0u64 }
+}

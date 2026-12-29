@@ -100,6 +100,13 @@ max_concurrency = 32
 # allowed_operations = []
 # max_depth = 12
 
+# Optional durable cross-process response store alongside coagula-history.db
+# [store]
+# persist = false
+# max_bytes = 67108864
+# ttl_hours = 24
+# no_persist_hosts = []
+
 [secrets]
 # Bind OS environment secrets to specific hosts to prevent prompt-injection exfiltration
 GITLAB_TOKEN = ["gitlab.com", "*.gitlab.com"]

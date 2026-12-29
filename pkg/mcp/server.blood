@@ -71,6 +71,7 @@ pub struct Runtime {
     pub schema_cache: Map<str, str> = Map.new<str, str>(),
     pub history_db: str = "",
     pub history_schema_ready: bool = false,
+    pub store_schema_ready: bool = false,
     pub profile: ToolProfile = .All,
 }
 
@@ -85,6 +86,7 @@ pub fn Runtime.new_with_profile(
         schema_cache: Map.new<str, str>(),
         history_db: history_db.clone(),
         history_schema_ready: false,
+        store_schema_ready: false,
         profile,
     }
 }
@@ -888,6 +890,69 @@ priv fn prepare_for_agent(mut resp: coagula.core.ResponseData) {
     }
 }
 
+priv fn ensure_store_schema(mut rt: Runtime) -> bool needs { sql.Db } {
+    if rt.store_schema_ready {
+        return true
+    }
+    let res: Result<(), sql.Error> = try {
+        coagula.engine.init_store_schema()?
+        rt.store_schema_ready = true
+        Result.Ok(())
+    } catch {
+        e => Result.Err(e)
+    }
+    res is .Ok(_)
+}
+
+priv fn maybe_store_durable(
+    mut rt: Runtime,
+    req: Option<coagula.core.RequestSpec>,
+    resp: coagula.core.ResponseData,
+    secrets: [str],
+) -> Option<str> needs { sql.Db, std.sys.Clock } {
+    if rt.history_db.len() == 0u64 || !coagula.core.policy_allows_persist(rt.policy, resp.url) {
+        return .None
+    }
+    if !ensure_store_schema(mut rt) {
+        return .None
+    }
+    let res: Result<str, sql.Error> = try {
+        let id = coagula.engine.store_response_durable(
+            "mcp",
+            resp.clone(),
+            req,
+            secrets,
+            rt.policy.store_max_bytes,
+            rt.policy.store_ttl_hours,
+        )?
+        Result.Ok(id)
+    } catch {
+        e => Result.Err(e)
+    }
+    match res {
+        .Ok(id) => .Some(id)
+        .Err(_) => .None
+    }
+}
+
+priv fn load_durable_entry(mut rt: Runtime, id: str) -> Option<coagula.engine.CachedEntry> needs { sql.Db, std.sys.Clock } {
+    if !rt.policy.store_persist || rt.history_db.len() == 0u64 {
+        return .None
+    }
+    if !ensure_store_schema(mut rt) {
+        return .None
+    }
+    let res: Result<Option<coagula.engine.CachedEntry>, sql.Error> = try {
+        Result.Ok(coagula.engine.load_stored_response(id)?)
+    } catch {
+        e => Result.Err(e)
+    }
+    match res {
+        .Ok(opt) => opt
+        .Err(_) => .None
+    }
+}
+
 /// Sends `spec` under the policy, keeps the response, records it, and shows it as `out` asks.
 priv fn send_and_show(
     mut rt: Runtime,
@@ -900,10 +965,19 @@ priv fn send_and_show(
     }
     maybe_record_mcp_history(mut rt, outcome.scrubbed_request, outcome.response, outcome.secrets_used.view_of())
     let same_url = outcome.response.url == outcome.scrubbed_request.url
+    let store_id_opt = maybe_store_durable(
+        mut rt,
+        .Some(outcome.scrubbed_request.clone()),
+        outcome.response,
+        outcome.secrets_used.view_of(),
+    )
     prepare_for_agent(mut outcome.response)
     let final_url = if same_url { "" } else { outcome.response.url.clone() }
     let missing = outcome.missing_vars.clone()
-    let id = rt.cache.store_with_request(outcome.response, .Some(outcome.scrubbed_request.clone()))
+    let id = match store_id_opt {
+        .Some(sid) => rt.cache.store_with_id(sid, outcome.response, .Some(outcome.scrubbed_request.clone()))
+        .None => rt.cache.store_with_request(outcome.response, .Some(outcome.scrubbed_request.clone()))
+    }
     show_response(rt.cache.entries[rt.cache.entries.len() - 1u64], id, out, final_url, missing)
 }
 
@@ -1431,18 +1505,45 @@ priv fn handle_list_collection(call: mcp.Tool.Call, rt: Runtime) -> mcp.Tool.Res
     }))
 }
 
-priv fn handle_inspect(call: mcp.Tool.Call, rt: Runtime) -> mcp.Tool.Result needs { std.tasks.Tasks } {
+priv fn handle_inspect(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Result needs { std.tasks.Tasks, sql.Db, std.sys.Clock } {
     let args = try { call.decode<InspectArgs>()? } catch { e => return bad_args(e.format()) }
     if args.op == "list" {
-        return mcp.Tool.Result.text(std.json.encode(rt.cache.list()))
-    }
-    let idx = rt.cache.index_of(args.response_id) ?? {
-        if rt.cache.was_dropped(args.response_id) {
-            return mcp.Tool.Result.error("${args.response_id} was dropped to make room (the last 16 responses are kept). Use op=list to see what is left.")
+        let items = rt.cache.list()
+        if rt.policy.store_persist && rt.history_db.len() > 0u64 && ensure_store_schema(mut rt) {
+            let durable_res: Result<Vec<coagula.engine.CachedResponseMeta>, sql.Error> = try {
+                Result.Ok(coagula.engine.list_stored_responses(32i64)?)
+            } catch {
+                e => Result.Err(e)
+            }
+            let durable = match durable_res {
+                .Ok(rows) => rows
+                .Err(_) => []
+            }
+            for d in durable {
+                let seen = for ex in items {
+                    if ex.response_id == d.response_id {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !seen {
+                    items.push(d.clone())
+                }
+            }
         }
-        return mcp.Tool.Result.error("No response '${args.response_id}'. Send a request first, or use op=list.")
+        return mcp.Tool.Result.text(std.json.encode(items))
     }
-    inspect_entry(rt.cache.entries[idx], args)
+    if rt.cache.index_of(args.response_id) is .Some(idx) {
+        return inspect_entry(rt.cache.entries[idx], args)
+    }
+    if load_durable_entry(mut rt, args.response_id) is .Some(entry) {
+        return inspect_entry(entry, args)
+    }
+    if rt.cache.was_dropped(args.response_id) {
+        return mcp.Tool.Result.error("${args.response_id} was dropped to make room (the last 16 responses are kept). Use op=list to see what is left.")
+    }
+    mcp.Tool.Result.error("No response '${args.response_id}'. Send a request first, or use op=list.")
 }
 
 priv fn inspect_entry(entry: coagula.engine.CachedEntry, args: InspectArgs) -> mcp.Tool.Result needs { std.tasks.Tasks } {
@@ -1831,7 +1932,7 @@ priv fn handle_race(call: mcp.Tool.Call, rt: Runtime) -> mcp.Tool.Result needs {
     if report.transport_errors == report.burst_size { mcp.Tool.Result.error(text) } else { mcp.Tool.Result.text(text) }
 }
 
-priv fn handle_workflow(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Result needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn handle_workflow(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Result needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, sql.Db } {
     let args = try { call.decode<WorkflowRunArgs>()? } catch { e => return bad_args(e.format()) }
     let col_opt: Option<coagula.core.Collection> = .None
     let env = coagula.core.Environment.new("workflow")
@@ -1862,6 +1963,13 @@ priv fn handle_workflow(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Result
     }
     if coagula.engine.preflight_workflow(wf, col_opt, env, policy, 10u64) is .Some(err) {
         return mcp.Tool.Result.error(err)
+    }
+    for s in wf.steps {
+        if s.from_response_id.len() > 0u64 && rt.cache.index_of(s.from_response_id) is .None {
+            if load_durable_entry(mut rt, s.from_response_id) is .Some(entry) {
+                let _ = rt.cache.store_with_id(entry.id, entry.response, entry.request)
+            }
+        }
     }
     let report = coagula.engine.run_workflow_with_cache(wf, col_opt, env, policy, mut rt.cache, extracted_hosts)
     let text = std.json.encode(report)
@@ -2032,9 +2140,18 @@ priv fn handle_introspect(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Resu
         e => return mcp.Tool.Result.error(e.describe())
     }
     maybe_record_mcp_history(mut rt, outcome.scrubbed_request, outcome.response, outcome.secrets_used.view_of())
+    let store_id_opt = maybe_store_durable(
+        mut rt,
+        .Some(outcome.scrubbed_request.clone()),
+        outcome.response,
+        outcome.secrets_used.view_of(),
+    )
     prepare_for_agent(mut outcome.response)
     let status = outcome.response.status
-    let id = rt.cache.store_with_request(outcome.response, .Some(outcome.scrubbed_request.clone()))
+    let id = match store_id_opt {
+        .Some(sid) => rt.cache.store_with_id(sid, outcome.response, .Some(outcome.scrubbed_request.clone()))
+        .None => rt.cache.store_with_request(outcome.response, .Some(outcome.scrubbed_request.clone()))
+    }
     let body = rt.cache.entries[rt.cache.entries.len() - 1u64].response.body.view_of()
     let found = try { coagula.core.extract_json_path(body, root)? } catch {
         coagula.core.ExtractError.NotFound { .. } => "null"
@@ -2156,7 +2273,7 @@ priv fn apply_env_vars_sorted(
     .Ok(())
 }
 
-priv fn handle_save_request(call: mcp.Tool.Call, rt: Runtime) -> mcp.Tool.Result needs { std.sys.Fs } {
+priv fn handle_save_request(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Result needs { std.sys.Fs, sql.Db, std.sys.Clock } {
     let args = try { call.decode<SaveRequestArgs>()? } catch { e => return bad_args(e.format()) }
     try { coagula.core.check_policy_write_path_resolved(rt.policy, args.file)? } catch {
         e => return mcp.Tool.Result.error(e.describe())
@@ -2171,11 +2288,15 @@ priv fn handle_save_request(call: mcp.Tool.Call, rt: Runtime) -> mcp.Tool.Result
     }
 
     let spec = if args.from_response_id.len() > 0u64 {
-        let idx = rt.cache.index_of(args.from_response_id) ?? {
+        let base_opt: Option<coagula.core.RequestSpec> = if rt.cache.index_of(args.from_response_id) is .Some(idx) {
+            rt.cache.entries[idx].request.clone()
+        } else if load_durable_entry(mut rt, args.from_response_id) is .Some(entry) {
+            entry.request.clone()
+        } else {
             return mcp.Tool.Result.error("No cached response '${args.from_response_id}'. Use coagula_inspect op=list to see available IDs. Nothing was saved.")
         }
-        let base_req = match rt.cache.entries[idx].request {
-            .Some(r) => r.clone()
+        let base_req = match base_opt {
+            .Some(r) => r
             .None => return mcp.Tool.Result.error("Cached response '${args.from_response_id}' has no request metadata. Pass method and url explicitly. Nothing was saved.")
         }
         if args.method.len() > 0u64 {
@@ -2349,7 +2470,7 @@ pub fn dispatch_tool_with_runtime(
         "coagula_graphql_query" => handle_graphql_query(call, mut rt)
         "coagula_request" => handle_request(call, mut rt)
         "coagula_run_saved" => handle_run_saved(call, mut rt)
-        "coagula_inspect" => handle_inspect(call, rt)
+        "coagula_inspect" => handle_inspect(call, mut rt)
         "coagula_list_collection" => handle_list_collection(call, rt)
         "coagula_diff" => handle_diff(call, rt)
         "coagula_bench" => handle_bench(call, rt)
@@ -2360,7 +2481,7 @@ pub fn dispatch_tool_with_runtime(
         "coagula_history" => handle_history(call, mut rt)
         "coagula_import_curl" => handle_import_curl(call)
         "coagula_shape" => handle_shape(call)
-        "coagula_save_request" => handle_save_request(call, rt)
+        "coagula_save_request" => handle_save_request(call, mut rt)
         "coagula_save_workflow" => handle_save_workflow(call, rt)
         _ => mcp.Tool.Result.error("Unknown tool: ${call.name}")
     }

@@ -402,3 +402,68 @@ test "workflow marks uncertain POST transport errors without retry, retries safe
         assert evict_rep.steps[0].error.contains("evicted")
     }
 }
+
+test "durable store deduplicates blobs, scrubs secrets, evicts by max_bytes, and prunes expired rows" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        init_store_schema()?
+
+        let req = coagula.core.RequestSpec.new(.Get, "https://api.example.com/v1/user?api_key=tok_q_999")
+        req.add_header("Authorization", "Bearer tok_hdr_123456")
+        let body = "{\"user\":\"ada\",\"access_token\":\"tok_body_abcdef\"}"
+        let r1 = coagula.core.ResponseData {
+            status: 200u16,
+            status_text: "OK",
+            url: "https://api.example.com/v1/user?api_key=tok_q_999",
+            headers: [coagula.core.Header { name: "Set-Cookie", value: "sid=secret_cookie" }],
+            body: std.bytes.of_str(body),
+            size_bytes: body.len(),
+        }
+        let r2 = coagula.core.ResponseData {
+            status: 200u16,
+            status_text: "OK",
+            url: "https://api.example.com/v1/user-copy",
+            body: std.bytes.of_str(body),
+            size_bytes: body.len(),
+        }
+        let id1 = store_response_durable("cli", move r1, .Some(req), ["tok_hdr_123456"], 65536u64, 24u64)?
+        let id2 = store_response_durable("mcp", move r2, .None, [], 65536u64, 24u64)?
+        assert id1 == "store_1"
+        assert id2 == "store_2"
+        // Identical scrubbed body stored once content-addressed by SHA-256.
+        assert count_stored_blobs()? == 1u64
+
+        let loaded = load_stored_response(id1)?
+        assert loaded is .Some(_)
+        if loaded is .Some(entry) {
+            assert entry.id == "store_1"
+            let text = entry.response.body_text()
+            assert !text.contains("tok_body_abcdef")
+            assert !entry.response.url.contains("tok_q_999")
+            assert entry.response.headers[0].value == "[REDACTED]"
+            assert entry.request is .Some(_)
+        }
+
+        // max_bytes eviction drops oldest entry and GCs orphan blobs while keeping newest.
+        let big_body = "{\"data\":\"0123456789abcdefghijklmnopqrstuvwxyz0123456789\"}"
+        let r3 = coagula.core.ResponseData {
+            status: 200u16,
+            status_text: "OK",
+            url: "https://api.example.com/v1/big",
+            body: std.bytes.of_str(big_body),
+            size_bytes: big_body.len(),
+        }
+        let id3 = store_response_durable("cli", move r3, .None, [], 64u64, 24u64)?
+        assert id3 == "store_3"
+        assert load_stored_response("store_1")? is .None
+        assert load_stored_response("store_2")? is .None
+        assert load_stored_response("latest")? is .Some(_)
+        assert count_stored_blobs()? == 1u64
+
+        // Expired rows are pruned and their blobs collected.
+        let _ = sql.exec("UPDATE stored_responses SET expires_ns = 1", [])?
+        let pruned = prune_stored_responses()?
+        assert pruned == 1u64
+        assert count_stored_blobs()? == 0u64
+        assert list_stored_responses(10i64)?.len() == 0u64
+    }
+}
