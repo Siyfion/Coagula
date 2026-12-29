@@ -739,6 +739,29 @@ pub fn build_catalog_with_profile(profile: ToolProfile) -> mcp.Catalog fails { m
     mcp.Catalog.new(mcp.Catalog.Spec { tools })?
 }
 
+/// Returns the authoritative MCP `tools/list` JSON-RPC frame for `profile`.
+pub fn catalog_tools_json(profile: ToolProfile) -> str fails { mcp.Error } {
+    let catalog = build_catalog_with_profile(profile)?
+    let cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
+    cfg.instructions = .Some(INSTRUCTIONS.clone())
+    let session = mcp.Session.new(move cfg, move catalog)?
+    let init_msg = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"coagula-cli\",\"version\":\"1.0\"}}}"
+    let init_b: [u8] = init_msg
+    let _ = session.feed(init_b)
+    let _ = session.take_outbound()
+    let notif_msg = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+    let notif_b: [u8] = notif_msg
+    let _ = session.feed(notif_b)
+    let list_msg = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"
+    let list_b: [u8] = list_msg
+    let _ = session.feed(list_b)
+    let frames = session.take_outbound()
+    if frames.len() == 0u64 {
+        return "{}"
+    }
+    std.text.from_utf8_slice(frames[0].bytes.view_of()) ?? "{}"
+}
+
 /// Builds the full Coagula MCP catalog with MCP tool annotations.
 pub fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
     build_catalog_with_profile(.All)?
@@ -1898,8 +1921,15 @@ priv fn handle_graphql(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Result 
     send_and_show(mut rt, spec, env, out)
 }
 
-const TYPE_QUERY: str = "query CoagulaType($$name: String!) { __type(name: $$name) { kind name description fields { name description isDeprecated deprecationReason args { name type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } } type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } } inputFields { name description type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } } enumValues { name isDeprecated deprecationReason } } }"
-const SCHEMA_QUERY: str = "query CoagulaSchema { __schema { queryType { fields { name } } mutationType { fields { name } } types { name } } }"
+pub const GRAPHQL_TYPE_QUERY: str = "query CoagulaType($$name: String!) { __type(name: $$name) { kind name description fields { name description isDeprecated deprecationReason args { name type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } } type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } } inputFields { name description type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } } enumValues { name isDeprecated deprecationReason } } }"
+pub const GRAPHQL_SCHEMA_QUERY: str = "query CoagulaSchema { __schema { queryType { fields { name } } mutationType { fields { name } } types { name } } }"
+
+pub fn format_schema_overview(body: [u8], search: str) -> str {
+    let queries = schema_names(body, "data.__schema.queryType.fields[*].name", search)
+    let mutations = schema_names(body, "data.__schema.mutationType.fields[*].name", search)
+    let types = schema_names(body, "data.__schema.types[*].name", search)
+    "queries: $queries\nmutations: $mutations\ntypes: $types"
+}
 
 /// The names in the JSON string array at `path`, joined, keeping those that contain `search`.
 priv fn schema_names(body: [u8], path: str, search: str) -> str {
@@ -1922,7 +1952,7 @@ priv fn schema_names(body: [u8], path: str, search: str) -> str {
 priv fn handle_introspect(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Result needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, sql.Db } {
     let args = try { call.decode<GraphQlIntrospectArgs>()? } catch { e => return bad_args(e.format()) }
     let one_type = args.type_name.len() > 0u64
-    let q = if one_type { TYPE_QUERY.clone() } else { SCHEMA_QUERY.clone() }
+    let q = if one_type { GRAPHQL_TYPE_QUERY.clone() } else { GRAPHQL_SCHEMA_QUERY.clone() }
     let vars_json = if one_type { "{\"name\":${std.json.encode(args.type_name)}}" } else { "" }
     let (spec, env) = if args.file.len() > 0u64 || args.request.len() > 0u64 {
         if args.file.len() == 0u64 || args.request.len() == 0u64 {
@@ -1982,10 +2012,7 @@ priv fn handle_introspect(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Resu
                 let text = if one_type {
                     coagula.core.format_graphql_type_sdl(cached_found, args.search)
                 } else {
-                    let queries = schema_names(cb, "data.__schema.queryType.fields[*].name", args.search)
-                    let mutations = schema_names(cb, "data.__schema.mutationType.fields[*].name", args.search)
-                    let types = schema_names(cb, "data.__schema.types[*].name", args.search)
-                    "queries: $queries\nmutations: $mutations\ntypes: $types"
+                    format_schema_overview(cb, args.search)
                 }
                 let cut = truncate_utf8(text, output_cap(args.max_bytes))
                 let note = if cut.1 {
@@ -2030,10 +2057,7 @@ priv fn handle_introspect(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Resu
     let text = if one_type {
         coagula.core.format_graphql_type_sdl(found, args.search)
     } else {
-        let queries = schema_names(body, "data.__schema.queryType.fields[*].name", args.search)
-        let mutations = schema_names(body, "data.__schema.mutationType.fields[*].name", args.search)
-        let types = schema_names(body, "data.__schema.types[*].name", args.search)
-        "queries: $queries\nmutations: $mutations\ntypes: $types"
+        format_schema_overview(body, args.search)
     }
     let cut = truncate_utf8(text, output_cap(args.max_bytes))
     mcp.Tool.Result.text(std.json.encode(InspectResult {

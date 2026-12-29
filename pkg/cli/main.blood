@@ -192,7 +192,7 @@ pub fn help_text(use_color: bool) -> str {
     let dim = if use_color { "\x1b[38;2;142;142;158m" } else { "" }
     let reset = if use_color { "\x1b[0m" } else { "" }
 
-    "${red}COAGULA${reset} ${dim}v${coagula.core.VERSION} — Native Blood API Workbench, Load/Diff Engine & MCP Server${reset}\n\n"
+    "${red}COAGULA${reset} ${dim}v${coagula.core.VERSION} — The API Runtime for AI Agents (CLI, TUI & MCP Server)${reset}\n\n"
         .clone()
 }
 
@@ -209,7 +209,7 @@ priv fn print_help(use_color: bool) needs { std.sys.Stdio } {
     out.push_str(dim)
     out.push_str(" v")
     out.push_str(coagula.core.VERSION)
-    out.push_str(" — Native Blood API Workbench, Load/Diff Engine & MCP Server\n\n")
+    out.push_str(" — The API Runtime for AI Agents (CLI, TUI & MCP Server)\n\n")
     out.push_str(reset)
 
     out.push_str(bright)
@@ -218,6 +218,9 @@ priv fn print_help(use_color: bool) needs { std.sys.Stdio } {
     out.push_str("  coagula [METHOD] <URL> [flags]              Send an HTTP request\n")
     out.push_str("  coagula graphql <URL> <QUERY|@file> [flags] Send GraphQL query/mutation\n")
     out.push_str("  coagula run <file.coag.toml> <req> [flags]  Execute saved collection request\n")
+    out.push_str("  coagula list <file.coag.toml> [--search Q]  Discover requests & workflows in a collection\n")
+    out.push_str("  coagula introspect <URL> [--type T]         Compact GraphQL schema / SDL introspection\n")
+    out.push_str("  coagula tools [--profile core|all|read-only] Print MCP tool schemas as JSON\n")
     out.push_str("  coagula bench <URL> [-n 100] [-c 16]        Load test (defaults: 100 requests, 16 at once)\n")
     out.push_str("  coagula race <URL> [-n 16] [-X POST]        Barrier-synchronized race hunter\n")
     out.push_str("  coagula diff <LEFT_URL> <RIGHT_URL>         Parallel staging-vs-prod JSON diff\n")
@@ -227,8 +230,7 @@ priv fn print_help(use_color: bool) needs { std.sys.Stdio } {
     out.push_str("  coagula shape <file.json | -> [--depth 4]   Outline of keys and types\n")
     out.push_str("  coagula history [--search Q] [--limit 20]   Query redacted SQLite history\n")
     out.push_str("  coagula mcp [--policy file.toml] [--read-only] [--tools core|all]  Start stdio MCP server\n")
-    out.push_str("  coagula tui [file.coag.toml]                Launch interactive Terminal UI\n")
-    out.push_str("  coagula ui [file.coag.toml]                 Launch Obsidian-Crimson GPU Desktop UI\n\n")
+    out.push_str("  coagula tui [file.coag.toml]                Launch interactive Terminal UI\n\n")
 
     out.push_str(bright)
     out.push_str("COMMON FLAGS:\n")
@@ -830,6 +832,233 @@ priv fn cli_load_or_create_collection(file: str) -> Result<coagula.core.Collecti
     }
 }
 
+@derive(std.Json)
+priv struct CliListItem {
+    pub name: str,
+    @std.Json(omit_empty)
+    pub method: str = "",
+    @std.Json(omit_empty)
+    pub url: str = "",
+    @std.Json(omit_empty)
+    pub description: str = "",
+    @std.Json(omit_empty)
+    pub needs_vars: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct CliCollectionSummary {
+    pub name: str,
+    pub env: str,
+    @std.Json(omit_empty)
+    pub base_url: str = "",
+    @std.Json(omit_empty)
+    pub envs: Vec<str> = [],
+    pub total_requests: u64,
+    pub total_workflows: u64,
+    @std.Json(omit_empty)
+    pub next_cursor: Option<u64> = .None,
+    pub requests: Vec<CliListItem>,
+    @std.Json(omit_empty)
+    pub workflows: Vec<CliListItem> = [],
+}
+
+@derive(std.Json)
+priv struct CliIntrospectResult {
+    pub url: str,
+    pub status: u16,
+    @std.Json(omit_empty)
+    pub type_name: str = "",
+    pub output: str,
+}
+
+priv fn cmd_list(raw_args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { Usage } {
+    let args = Args { items: [a.clone() for a in raw_args], at: 1u64 }
+    let file = args.next() ?? fail Usage { message: "list needs a .coag.toml file path" }
+    let env_name = ""
+    let search = ""
+    let limit: u64 = 0u64
+    let cursor: u64 = 0u64
+    let as_json = !std.sys.Stdio.is_tty(1)
+    while args.next() is .Some(a) {
+        match a {
+            "--env" => env_name = args.value(a)?
+            "--search" => search = args.value(a)?
+            "--limit" => limit = args.number(a)?
+            "--cursor" => cursor = args.number(a)?
+            "--json" => as_json = true
+            "--no-color" => ()
+            _ => fail unknown_flag(a)
+        }
+    }
+    let col = match read_collection(file) {
+        .Ok(c) => c
+        .Err(msg) => return complain(msg)
+    }
+    let known = if env_name.len() > 0u64 {
+        col.find_env(env_name) ?? return complain("no environment named '$env_name'")
+    } else if col.envs.len() > 0u64 {
+        col.envs[0].clone()
+    } else {
+        coagula.core.Environment.new("default")
+    }
+    let needle = coagula.core.ascii_lower(search.trim())
+    let matched_reqs: Vec<CliListItem> = []
+    for r in col.requests {
+        let m = r.method.as_str()
+        let keep = needle.len() == 0u64
+            || coagula.core.ascii_contains_ignore_case(r.name, needle)
+            || coagula.core.ascii_contains_ignore_case(r.description, needle)
+            || coagula.core.ascii_contains_ignore_case(r.url, needle)
+            || coagula.core.ascii_contains_ignore_case(m, needle)
+        if !keep {
+            continue
+        }
+        let spec = r.clone()
+        spec.url = coagula.core.join_base_url(col.base_url, r.url)
+        matched_reqs.push(CliListItem {
+            name: r.name.clone(),
+            method: m,
+            url: coagula.core.redact_url_credentials(r.url),
+            description: r.description.clone(),
+            needs_vars: coagula.core.resolve_request(spec, known).missing_vars,
+        })
+    }
+    let matched_wfs: Vec<CliListItem> = []
+    for w in col.workflows {
+        let keep = needle.len() == 0u64
+            || coagula.core.ascii_contains_ignore_case(w.name, needle)
+            || coagula.core.ascii_contains_ignore_case(w.description, needle)
+        if keep {
+            matched_wfs.push(CliListItem { name: w.name.clone(), description: w.description.clone() })
+        }
+    }
+    let total_reqs = matched_reqs.len()
+    let total_wfs = matched_wfs.len()
+    let start = std.num.min(cursor, total_reqs)
+    let end = if limit > 0u64 { std.num.min(total_reqs, start + limit) } else { total_reqs }
+    let page: Vec<CliListItem> = []
+    for i in start..end {
+        page.push(matched_reqs[i].clone())
+    }
+    let next_cursor: Option<u64> = if end < total_reqs { .Some(end) } else { .None }
+    if as_json {
+        print_line(std.json.encode(CliCollectionSummary {
+            name: col.name.clone(),
+            env: known.name.clone(),
+            base_url: coagula.core.redact_url_credentials(col.base_url),
+            envs: col.env_names(),
+            total_requests: total_reqs,
+            total_workflows: total_wfs,
+            next_cursor,
+            requests: page,
+            workflows: matched_wfs,
+        }))
+    } else {
+        print_line("${col.name}  (env: ${known.name}, ${page.len()}/${total_reqs} requests, $total_wfs workflows)")
+        for r in page {
+            print_line("  ${r.method}  ${r.name}  ${r.url}")
+        }
+        for w in matched_wfs {
+            print_line("  WORKFLOW  ${w.name}  ${w.description}")
+        }
+    }
+    0u8
+}
+
+priv fn cmd_introspect(mut args: Args) -> u8 needs { http.Client, std.sys.Stdio } fails { Usage } {
+    let url = ""
+    let type_name = ""
+    let search = ""
+    let max_bytes: u64 = 8192u64
+    let headers: Vec<coagula.core.Header> = []
+    let as_json = !std.sys.Stdio.is_tty(1)
+    while args.next() is .Some(a) {
+        match a {
+            "--type" => type_name = args.value(a)?
+            "--search" => search = args.value(a)?
+            "--max-bytes" => max_bytes = args.number(a)?
+            "-H" | "--header" => headers.push(parse_header_flag(args.value(a)?)?)
+            "--json" => as_json = true
+            "--no-color" => ()
+            _ => {
+                if a.starts_with("-") || url.len() > 0u64 {
+                    fail unknown_flag(a)
+                }
+                url = a
+            }
+        }
+    }
+    if url.trim().len() == 0u64 {
+        fail Usage { message: "introspect needs a GraphQL endpoint URL" }
+    }
+    let one_type = type_name.len() > 0u64
+    let q = if one_type { coagula.mcp.GRAPHQL_TYPE_QUERY.clone() } else { coagula.mcp.GRAPHQL_SCHEMA_QUERY.clone() }
+    let vars_json = if one_type { "{\"name\":${std.json.encode(type_name)}}" } else { "" }
+    let spec = try {
+        coagula.core.build_graphql_request(coagula.core.GraphQlSpec { url: url.clone(), query: q, variables_json: vars_json })?
+    } catch {
+        e => return complain(e.describe())
+    }
+    coagula.core.merge_graphql_headers(mut spec, headers.view_of())
+    let resp = try { coagula.engine.execute_request(spec)? } catch {
+        e => return complain(e.describe())
+    }
+    let body = resp.body.view_of()
+    let root = if one_type { "data.__type" } else { "data.__schema" }
+    let found = try { coagula.core.extract_json_path(body, root)? } catch {
+        coagula.core.ExtractError.NotFound { .. } | coagula.core.ExtractError.BadJson { .. } | coagula.core.ExtractError.InvalidPath { .. } => "null"
+    }
+    if found == "null" {
+        if coagula.core.detect_graphql_errors(body) is .Some(errs) {
+            return complain("introspection failed: $errs")
+        }
+        return complain("HTTP ${resp.status} without a GraphQL schema")
+    }
+    let rendered = if one_type {
+        coagula.core.format_graphql_type_sdl(found, search)
+    } else {
+        coagula.mcp.format_schema_overview(body, search)
+    }
+    let output = if max_bytes > 0u64 && rendered.len() > max_bytes {
+        rendered[0..rendered.floor_char_boundary(max_bytes)].clone()
+    } else {
+        rendered
+    }
+    if as_json {
+        print_line(std.json.encode(CliIntrospectResult {
+            url: coagula.core.redact_url_credentials(url),
+            status: resp.status,
+            type_name,
+            output,
+        }))
+    } else {
+        print_line(output)
+    }
+    0u8
+}
+
+priv fn cmd_tools(raw_args: [str]) -> u8 needs { std.sys.Stdio } fails { Usage } {
+    let args = Args { items: [a.clone() for a in raw_args], at: 1u64 }
+    let profile = coagula.mcp.ToolProfile.All
+    while args.next() is .Some(a) {
+        match a {
+            "--profile" | "--tools" => {
+                let raw = args.value(a)?
+                profile = coagula.mcp.ToolProfile.from_str(raw) ?? fail Usage {
+                    message: "--profile must be 'core', 'all', or 'read-only', got '$raw'"
+                }
+            }
+            "--json" | "--no-color" => ()
+            _ => fail unknown_flag(a)
+        }
+    }
+    let out = try { coagula.mcp.catalog_tools_json(profile)? } catch {
+        e => return complain("catalog error: ${e.message}")
+    }
+    print_line(out)
+    0u8
+}
+
 priv fn cmd_save(raw_args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { Usage } {
     let args = Args { items: [a.clone() for a in raw_args], at: 1u64 }
     let kind = args.next() ?? fail Usage { message: "save needs 'request' or 'workflow'" }
@@ -1231,6 +1460,8 @@ pub fn main() -> u8 {
                     return 0u8
                 }
                 "import" => return cmd_import(args.view_of())
+                "tools" => return cmd_tools(args.view_of())?
+                "list" => return provide { std.sys.SystemFs } { cmd_list(args.view_of())? }
                 "save" => return provide { std.sys.SystemFs } { cmd_save(args.view_of())? }
                 "shape" => return provide { std.sys.SystemFs, std.tasks.PoolTasks } { cmd_shape(args.view_of()) }
                 "history" => return provide { std.sys.SystemFs, std.sys.Clock.Live } { cmd_history(args.view_of()) }
@@ -1241,7 +1472,7 @@ pub fn main() -> u8 {
             // Single requests use lightweight ClientFetch (no PoolTasks / Reactor threads!)
             let verb = coagula.core.HttpMethod.from_str(cmd)
             let bare_url = cmd.starts_with("-") || cmd.starts_with("http://") || cmd.starts_with("https://")
-            if verb is .Some(_) || bare_url || cmd == "graphql" || cmd == "gql" || cmd == "run" {
+            if verb is .Some(_) || bare_url || cmd == "graphql" || cmd == "gql" || cmd == "introspect" || cmd == "run" {
                 return provide {
                     std.sys.SystemFs,
                     std.sys.Clock.Live,
@@ -1256,6 +1487,8 @@ pub fn main() -> u8 {
                 } {
                     if cmd == "run" {
                         cmd_run(mut rest)?
+                    } else if cmd == "introspect" {
+                        cmd_introspect(mut rest)?
                     } else if cmd == "graphql" || cmd == "gql" {
                         cmd_graphql(mut rest)?
                     } else {
@@ -1340,25 +1573,7 @@ pub fn main() -> u8 {
                 }
             }
             if cmd == "ui" {
-                return provide {
-                    std.sys.Host,
-                    std.os.Libc,
-                    std.os.ExitCleanup,
-                    std.tasks.PoolTasks,
-                    http.DnsLookup,
-                    http.Client.Reactor(reactor_config(true)),
-                    http.Client.Decompress(67108864u64),
-                    ui.WindowHost,
-                } {
-                    let opened = open_collection(rest.items.view_of())
-                    try {
-                        provide { sql.sqlite.Open("coagula-history.db", sql.sqlite.OpenOptions {}) } {
-                            coagula.ui.launch_desktop_with_path(opened.collection, opened.path, "coagula-history.db", opened.problem)
-                        }
-                    } catch {
-                        e => complain("cannot open the history database: $e")
-                    }
-                }
+                return complain("desktop GUI ('coagula ui') was retired after v0.2.2 so Coagula ships headless on Linux, macOS, and Windows. Use 'coagula mcp', 'coagula tui', or checkout the 'desktop-archive' branch / v0.2.2 release.")
             }
             fail Usage { message: "unknown command '$cmd' (see coagula --help)" }
         } catch {
