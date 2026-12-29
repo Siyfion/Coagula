@@ -12,6 +12,7 @@ pub struct CachedResponseMeta {
 pub struct CachedEntry {
     pub id: str,
     pub response: coagula.core.ResponseData,
+    pub request: Option<coagula.core.RequestSpec> = .None,
 }
 
 /// Bounded in-memory FIFO cache of pre-scrubbed HTTP responses so AI agents can
@@ -63,11 +64,15 @@ pub fn scrub_response_for_cache(
     clean
 }
 
-/// Keeps `response` and returns its id, dropping the oldest entries once a limit is passed.
-pub fn ResponseCache.store(mut c: ResponseCache, move response: coagula.core.ResponseData) -> str {
+/// Keeps `response` (and optional scrubbed `request`) and returns its id, dropping the oldest entries once a limit is passed.
+pub fn ResponseCache.store_with_request(
+    mut c: ResponseCache,
+    move response: coagula.core.ResponseData,
+    request: Option<coagula.core.RequestSpec>,
+) -> str {
     let id = "resp_${c.next_seq}"
     c.next_seq += 1u64
-    c.entries.push(CachedEntry { id: id.clone(), response })
+    c.entries.push(CachedEntry { id: id.clone(), response, request: request.clone() })
     let total = cache_total_bytes(c.entries.view_of())
     let n = c.entries.len()
     let drop: u64 = 0u64
@@ -80,6 +85,11 @@ pub fn ResponseCache.store(mut c: ResponseCache, move response: coagula.core.Res
         c.entries.retain({ _e => i += 1u64; i > drop })
     }
     id
+}
+
+/// Keeps `response` and returns its id, dropping the oldest entries once a limit is passed.
+pub fn ResponseCache.store(mut c: ResponseCache, move response: coagula.core.ResponseData) -> str {
+    c.store_with_request(move response, .None)
 }
 
 /// Position in `entries` of the response named `id`; empty or `latest` means the newest.

@@ -481,7 +481,7 @@ pub fn run_workflow_with_cache(
                 result.assertion = if assert_fail is .Some(_) { "failed" } else { "ok" }
             }
             let scrubbed_resp = scrub_response_for_cache(move outcome.response, secrets.view_of())
-            result.response_id = cache.store(move scrubbed_resp)
+            result.response_id = cache.store_with_request(move scrubbed_resp, .Some(outcome.scrubbed_request.clone()))
 
             let failure = assert_fail ?? extract_error
             result.error = coagula.core.redact_secrets(failure, secrets.view_of())

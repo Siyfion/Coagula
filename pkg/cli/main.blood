@@ -222,6 +222,7 @@ priv fn print_help(use_color: bool) needs { std.sys.Stdio } {
     out.push_str("  coagula race <URL> [-n 16] [-X POST]        Barrier-synchronized race hunter\n")
     out.push_str("  coagula diff <LEFT_URL> <RIGHT_URL>         Parallel staging-vs-prod JSON diff\n")
     out.push_str("  coagula workflow <file.coag.toml> <name>    Run multi-step API workflow\n")
+    out.push_str("  coagula save request|workflow <file> <name> Save request or workflow to .coag.toml\n")
     out.push_str("  coagula import curl \"<cmd>\" [--toml|--json] Convert curl command to Coagula\n")
     out.push_str("  coagula shape <file.json | -> [--depth 4]   Outline of keys and types\n")
     out.push_str("  coagula history [--search Q] [--limit 20]   Query redacted SQLite history\n")
@@ -796,6 +797,134 @@ priv fn cmd_shape(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.task
     0u8
 }
 
+@derive(std.Json)
+priv struct CliSaveResult {
+    pub file: str,
+    pub action: str,
+    pub name: str,
+    pub total: u64,
+}
+
+priv fn cli_collection_stem(path: str) -> str {
+    let base = try { std.path.file_name(path)? } catch { std.NotFound { .. } => path.clone() }
+    if base.ends_with(".coag.toml") && base.len() > 10u64 {
+        let b: [u8] = base
+        return std.text.from_utf8_slice(b[0..(b.len() - 10u64)]) ?? "collection"
+    }
+    if base.len() > 0u64 { base } else { "collection" }
+}
+
+priv fn cli_load_or_create_collection(file: str) -> Result<coagula.core.Collection, str> needs { std.sys.Fs } {
+    let res: Result<Option<str>, str> = try {
+        .Ok(.Some(std.sys.Fs.read_text(file)?))
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { .Ok(.None) } else { .Err("cannot read '$file': $kind") }
+        }
+        std.Malformed { .. } => .Err("'$file' is not valid UTF-8")
+    }
+    match res {
+        .Err(msg) => .Err(msg)
+        .Ok(.None) => .Ok(coagula.core.Collection { name: cli_collection_stem(file) })
+        .Ok(.Some(text)) => try { .Ok(coagula.core.parse_collection_toml(text)?) } catch { e => .Err("'$file' is not a valid collection: $e") }
+    }
+}
+
+priv fn cmd_save(raw_args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { Usage } {
+    let args = Args { items: [a.clone() for a in raw_args], at: 1u64 }
+    let kind = args.next() ?? fail Usage { message: "save needs 'request' or 'workflow'" }
+    let file = args.next() ?? fail Usage { message: "save $kind needs a .coag.toml file path" }
+    let name = args.next() ?? fail Usage { message: "save $kind needs a name" }
+    if !coagula.core.ascii_lower(file).ends_with(".coag.toml") {
+        return complain("collection path '$file' must end with .coag.toml")
+    }
+    let desc = ""
+    let env_name = ""
+    let as_json = false
+    let env_pairs: Vec<(str, str)> = []
+    let method = coagula.core.HttpMethod.Get
+    let url = ""
+    let body = ""
+    let headers: Vec<coagula.core.Header> = []
+    let steps_json = ""
+    while args.next() is .Some(a) {
+        match a {
+            "--desc" | "--description" => desc = args.value(a)?
+            "--env" => env_name = args.value(a)?
+            "--env-var" => {
+                let raw = args.value(a)?
+                let eq = try { std.text.find(raw, "=")? } catch { std.NotFound { .. } => fail Usage { message: "--env-var expects KEY=VALUE" } }
+                let rb: [u8] = raw
+                let k = std.text.from_utf8_slice(rb[0..eq]) ?? ""
+                let v = std.text.from_utf8_slice(rb[(eq + 1u64)..rb.len()]) ?? ""
+                env_pairs.push((k, v))
+            }
+            "--json" => as_json = true
+            "--no-color" => ()
+            "-X" | "--method" => method = parse_method_flag(args.value(a)?)?
+            "--url" => url = args.value(a)?
+            "-H" | "--header" => headers.push(parse_header_flag(args.value(a)?)?)
+            "-d" | "--data" => body = load_arg_or_file(args.value(a)?)?
+            "--steps-json" => steps_json = args.value(a)?
+            "--steps-file" => steps_json = load_arg_or_file("@${args.value(a)?}")?
+            _ => fail unknown_flag(a)
+        }
+    }
+    if desc.trim().len() == 0u64 {
+        return complain("save $kind requires --desc TEXT")
+    }
+    let col = match cli_load_or_create_collection(file) {
+        .Ok(c) => c
+        .Err(msg) => return complain(msg)
+    }
+    for pair in env_pairs {
+        if coagula.core.upsert_env_var(mut col, env_name, pair.0, pair.1) is .Err(msg) {
+            return complain(msg)
+        }
+    }
+    let (updated, total) = match kind {
+        "request" => {
+            if url.trim().len() == 0u64 {
+                return complain("save request requires --url URL")
+            }
+            let spec = coagula.core.RequestSpec { name: name.trim(), method, url, description: desc.trim(), headers, body }
+            if coagula.core.find_literal_secret_in_request(spec) is .Some(msg) {
+                return complain(msg)
+            }
+            let u = coagula.core.upsert_request(mut col, spec)
+            (u, col.requests.len())
+        }
+        "workflow" => {
+            if steps_json.trim().len() == 0u64 {
+                return complain("save workflow requires --steps-json or --steps-file")
+            }
+            let steps = try { std.json.decode<Vec<coagula.core.WorkflowStep>>(steps_json)? } catch {
+                e => return complain("invalid workflow steps JSON: $e")
+            }
+            if steps.len() == 0u64 {
+                return complain("workflow steps must not be empty")
+            }
+            let wf = coagula.core.WorkflowSpec { name: name.trim(), description: desc.trim(), steps }
+            if coagula.core.find_literal_secret_in_workflow(wf) is .Some(msg) {
+                return complain(msg)
+            }
+            let u = coagula.core.upsert_workflow(mut col, wf)
+            (u, col.workflows.len())
+        }
+        _ => fail Usage { message: "unknown save target '$kind' (use 'request' or 'workflow')" }
+    }
+    try { coagula.core.save_collection_atomic(file, col)? } catch {
+        std.sys.IoError { kind, .. } => return complain("cannot save '$file': $kind")
+    }
+    let action = if updated { "updated" } else { "created" }
+    if as_json {
+        print_line(std.json.encode(CliSaveResult { file, action, name: name.trim(), total }))
+    } else {
+        print_line("COAGULA SAVE  $action $kind '${name.trim()}' in $file ($total total)")
+    }
+    0u8
+}
+
 priv fn cmd_history(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let db_path = "coagula-history.db"
     let search = ""
@@ -1089,6 +1218,7 @@ pub fn main() -> u8 {
                     return 0u8
                 }
                 "import" => return cmd_import(args.view_of())
+                "save" => return provide { std.sys.SystemFs } { cmd_save(args.view_of())? }
                 "shape" => return provide { std.sys.SystemFs, std.tasks.PoolTasks } { cmd_shape(args.view_of()) }
                 "history" => return provide { std.sys.SystemFs, std.sys.Clock.Live } { cmd_history(args.view_of()) }
                 _ => ()

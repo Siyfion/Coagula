@@ -33,7 +33,7 @@ priv fn init_test_session() -> mcp.Session fails { mcp.Error } {
 test "mcp session executes coagula_request and offline coagula_inspect without extra HTTP calls" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(test_stub()), sql.sqlite.Memory } {
         let catalog = build_catalog()?
-        assert catalog.tools().len() == 13u64
+        assert catalog.tools().len() == 15u64
 
         let session = init_test_session()?
         let rt = Runtime.new(coagula.core.EgressPolicy.mcp_default(), "")
@@ -429,7 +429,7 @@ test "coagula_bench rejects invalid GraphQL arguments before sending and documen
     let stub = bench_test_stub()?
     provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(stub), sql.sqlite.Memory } {
         let catalog = build_catalog()?
-        assert catalog.tools().len() == 13u64
+        assert catalog.tools().len() == 15u64
         let schema_str = ""
         for t in catalog.tools() {
             if t.name == "coagula_bench" {
@@ -834,6 +834,121 @@ Content-Type = "application/json"
 
         let redir_block = agent_call(mut session, mut rt, 119u64, "bench", "{\"file\":$file_json,\"request\":\"status_a\",\"env\":\"staging\",\"vars\":{\"HOST\":\"https://evil.example.com\"}}")
         assert redir_block.0 && redir_block.1.contains("cannot change the server")
+        }
+    }
+}
+
+test "coagula_save_request and coagula_save_workflow enforce policy, reject literal secrets, and enable Agent A to Agent B handoff" {
+    let cfg = http.ClientStubConfig.empty()
+    let r_user = http.StubRoute.text(.Get, .Exact { path: "/users/me" }, 200u16, r#"{"id":7,"name":"Grace"}"#)
+    let cfg = cfg.with_route(move r_user)
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(cfg), sql.sqlite.Memory } {
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("DEMO_API_TOKEN", "tok_live_writeback_777")
+
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close_quiet()
+            let col_file = "${dir.path()}/agent_saved.coag.toml"
+            let file_json = std.json.encode(col_file)
+
+            // 1. Default policy denies writes
+            let ro_policy = coagula.core.EgressPolicy.mcp_default()
+            ro_policy.workspace_roots = [dir.path().clone()]
+            let session_ro = init_test_session()?
+            let rt_ro = Runtime.new(ro_policy, "")
+            let denied = agent_call(
+                mut session_ro,
+                mut rt_ro,
+                200u64,
+                "save_request",
+                "{\"file\":$file_json,\"name\":\"me\",\"description\":\"fetch current user\",\"url\":\"https://api.example.com/users/me\"}",
+            )
+            assert denied.0 && denied.1.contains("allow_collection_writes")
+            assert !(std.sys.Fs.exists(col_file) ?? false)
+
+            // Enable writes inside temp workspace
+            let rw_policy = coagula.core.EgressPolicy.mcp_default()
+            rw_policy.workspace_roots = [dir.path().clone()]
+            rw_policy.allow_collection_writes = true
+            rw_policy.secret_rules = [coagula.core.SecretRule { env_var: "DEMO_API_TOKEN", allowed_hosts: ["api.example.com"] }]
+            let session_a = init_test_session()?
+            let rt_a = Runtime.new(rw_policy, "")
+
+            // 2. Non-.coag.toml, missing description, and literal secrets are all rejected
+            let bad_ext = agent_call(mut session_a, mut rt_a, 201u64, "save_request", "{\"file\":${std.json.encode("${dir.path()}/evil.toml")},\"name\":\"x\",\"description\":\"d\",\"url\":\"https://api.example.com/x\"}")
+            let no_desc = agent_call(mut session_a, mut rt_a, 202u64, "save_request", "{\"file\":$file_json,\"name\":\"x\",\"description\":\"   \",\"url\":\"https://api.example.com/x\"}")
+            let lit_hdr = agent_call(mut session_a, mut rt_a, 203u64, "save_request", "{\"file\":$file_json,\"name\":\"x\",\"description\":\"d\",\"url\":\"https://api.example.com/x\",\"headers\":[{\"name\":\"Authorization\",\"value\":\"Bearer literal_secret_123\"}]}")
+            let lit_qs = agent_call(mut session_a, mut rt_a, 204u64, "save_request", "{\"file\":$file_json,\"name\":\"x\",\"description\":\"d\",\"url\":\"https://api.example.com/x?api_key=literal_key_123\"}")
+            let lit_body = agent_call(mut session_a, mut rt_a, 205u64, "save_request", "{\"file\":$file_json,\"name\":\"x\",\"description\":\"d\",\"method\":\"POST\",\"url\":\"https://api.example.com/x\",\"body\":\"{\\\"password\\\":\\\"hunter2\\\"}\"}")
+            let lit_env = agent_call(mut session_a, mut rt_a, 206u64, "save_request", "{\"file\":$file_json,\"name\":\"x\",\"description\":\"d\",\"url\":\"https://api.example.com/x\",\"env_vars\":{\"API_TOKEN\":\"secret:plain\"}}")
+            assert bad_ext.0 && no_desc.0 && lit_hdr.0 && lit_qs.0 && lit_body.0 && lit_env.0
+            assert !(std.sys.Fs.exists(col_file) ?? false)
+
+            // 3. Agent A fetches via auth ref, tries saving raw from_response_id (rejected due to [REDACTED]),
+            //    then overrides Authorization with Bearer {{DEMO_API_TOKEN}} -> succeeds!
+            let fetched = agent_call(mut session_a, mut rt_a, 207u64, "request", r#"{"url":"https://api.example.com/users/me","auth":{"secret":"DEMO_API_TOKEN"}}"#)
+            assert !fetched.0 && fetched.1.contains("\"response_id\":\"resp_1\"")
+
+            let redacted_save = agent_call(
+                mut session_a,
+                mut rt_a,
+                208u64,
+                "save_request",
+                "{\"file\":$file_json,\"name\":\"me\",\"description\":\"Get authenticated user profile\",\"from_response_id\":\"resp_1\"}",
+            )
+            assert redacted_save.0 && redacted_save.1.contains("[REDACTED]")
+
+            let saved_req = agent_call(
+                mut session_a,
+                mut rt_a,
+                209u64,
+                "save_request",
+                "{\"file\":$file_json,\"name\":\"me\",\"description\":\"Get authenticated user profile\",\"from_response_id\":\"resp_1\",\"headers\":[{\"name\":\"Authorization\",\"value\":\"Bearer {{DEMO_API_TOKEN}}\"}],\"env\":\"dev\",\"env_vars\":{\"DEMO_API_TOKEN\":\"env:DEMO_API_TOKEN\"}}",
+            )
+            assert !saved_req.0 && saved_req.1.contains("\"action\":\"created\"")
+
+            // 4. Updating the same request updates in-place (minimal deterministic diff)
+            let updated_req = agent_call(
+                mut session_a,
+                mut rt_a,
+                210u64,
+                "save_request",
+                "{\"file\":$file_json,\"name\":\"me\",\"description\":\"Fetch current user profile (v2)\",\"from_response_id\":\"resp_1\",\"headers\":[{\"name\":\"Authorization\",\"value\":\"Bearer {{DEMO_API_TOKEN}}\"}],\"env\":\"dev\",\"env_vars\":{\"DEMO_API_TOKEN\":\"env:DEMO_API_TOKEN\"}}",
+            )
+            assert !updated_req.0 && updated_req.1.contains("\"action\":\"updated\"") && updated_req.1.contains("\"total\":1")
+
+            // 5. Save a workflow referencing the saved request (and reject session-local from_response_id)
+            let bad_wf = agent_call(
+                mut session_a,
+                mut rt_a,
+                211u64,
+                "save_workflow",
+                "{\"file\":$file_json,\"name\":\"check_me\",\"description\":\"verify me\",\"steps\":[{\"name\":\"s1\",\"from_response_id\":\"resp_1\"}]}",
+            )
+            assert bad_wf.0 && bad_wf.1.contains("from_response_id")
+
+            let saved_wf = agent_call(
+                mut session_a,
+                mut rt_a,
+                212u64,
+                "save_workflow",
+                "{\"file\":$file_json,\"name\":\"check_me\",\"description\":\"Verify authenticated user endpoint\",\"steps\":[{\"name\":\"s1\",\"request\":\"me\",\"assert_status\":200}]}",
+            )
+            assert !saved_wf.0 && saved_wf.1.contains("\"action\":\"created\"")
+
+            // Verify no literal secret reached disk
+            let on_disk = std.sys.Fs.read_text(col_file)?
+            assert !on_disk.contains("tok_live_writeback_777")
+            assert on_disk.contains("env:DEMO_API_TOKEN")
+
+            // 6. Agent B in a fresh session discovers and runs what Agent A saved!
+            let session_b = init_test_session()?
+            let rt_b = Runtime.new(rw_policy, "")
+            let listed = agent_call(mut session_b, mut rt_b, 213u64, "list_collection", "{\"file\":$file_json,\"env\":\"dev\"}")
+            assert !listed.0 && listed.1.contains("\"me\"") && listed.1.contains("\"check_me\"")
+            let ran = agent_call(mut session_b, mut rt_b, 214u64, "run_saved", "{\"file\":$file_json,\"request\":\"me\",\"env\":\"dev\"}")
+            assert !ran.0 && ran.1.contains("\"status\":200")
         }
     }
 }
