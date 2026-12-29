@@ -130,7 +130,7 @@
   const humanCommands = [
     './coagula GET https://api.github.com/repos/anomalyco/blood --no-samples',
     './coagula run collections/public_apis.coag.toml github_blood_repo --json --extract full_name',
-    './coagula ui collections/public_apis.coag.toml',
+    './coagula mcp --policy coagula-policy.example.toml',
   ];
   const mcpConfig = `{
   "mcpServers": {
@@ -150,7 +150,7 @@
       html: `<span class="comment">// Replace both paths. Start the server in your workspace.</span>\n${mcpConfig}`
     }
   };
-  let activeQs = 'human';
+  let activeQs = 'agent';
   const qsCode = document.getElementById('qs-code');
   function renderQs() { qsCode.innerHTML = qsSnippets[activeQs].html; }
   renderQs();
@@ -165,7 +165,7 @@
   });
   wireCopy(document.getElementById('qs-copy'), () => qsSnippets[activeQs].raw);
   wireCopy(document.getElementById('install-copy'), () =>
-    'git clone https://github.com/Siyfion/coagula.git\ncd coagula\nblood check && blood lint && blood test\nblood build coagula.main -o coagula\n./coagula ui collections/public_apis.coag.toml'
+    'git clone https://github.com/Siyfion/coagula.git\ncd coagula\nblood check && blood lint && blood test\nblood build coagula.main -o coagula\n./coagula mcp --policy coagula-policy.example.toml'
   );
 
   // --- BAND 1: Interactive Benchmark Stage ---
@@ -307,7 +307,7 @@
     linux: { data: linuxBench, repro: 'python3 bench/compare_rivals.py' },
     windows: { data: windowsBench, repro: 'powershell -File bench\\compare_rivals.ps1' }
   };
-  let benchOs = 'macos';
+  let benchOs = 'linux';
   let benchKey = 'json';
 
   function renderBench(key) {

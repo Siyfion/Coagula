@@ -541,3 +541,68 @@ test "coagula_run_saved blocks vars origin change on literal auth headers and wo
         assert http.ClientStubCtrl.request_count() == 0u64
     }
 }
+
+test "docs quickstart examples in README and llms.txt match public_apis and run offline" {
+    let gl_cfg = http.ClientStubConfig.empty()
+    let gl_route = http.StubRoute.text(
+        .Get,
+        .Exact { path: "/api/v4/projects/gitlab-org%2Fgitlab" },
+        200u16,
+        r#"{"id":278964,"name":"GitLab","path_with_namespace":"gitlab-org/gitlab","star_count":24000,"forks_count":5600,"web_url":"https://gitlab.com/gitlab-org/gitlab"}"#,
+    )
+    let gl_cfg = gl_cfg.with_route(move gl_route)
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(gl_cfg), sql.sqlite.Memory } {
+        let prefix = if std.sys.Fs.exists("collections/public_apis.coag.toml") ?? false {
+            ""
+        } else {
+            "../../"
+        }
+        let readme_bytes = std.sys.Fs.read("${prefix}README.md")?
+        let llms_bytes = std.sys.Fs.read("${prefix}site/llms.txt")?
+        let readme = std.text.from_utf8_slice(readme_bytes.view_of())?
+        let llms = std.text.from_utf8_slice(llms_bytes.view_of())?
+
+        for doc in [readme, llms] {
+            assert doc.contains("gitlab_project_rest")
+            assert doc.contains("path_with_namespace")
+            assert doc.contains("star_count")
+            assert !doc.contains("stargazers_count")
+        }
+
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let dest = "${dir.path()}/public_apis.coag.toml"
+        std.sys.Fs.write(dest, std.sys.Fs.read("${prefix}collections/public_apis.coag.toml")?)?
+
+        let policy = coagula.core.EgressPolicy.mcp_default()
+        policy.workspace_roots = [dir.path().clone()]
+        let session = init_test_session()?
+        let rt = Runtime.new(policy, "")
+        let file_json = std.json.encode(dest)
+
+        let res = agent_call(
+            mut session,
+            mut rt,
+            80u64,
+            "run_saved",
+            "{\"file\":$file_json,\"request\":\"gitlab_project_rest\",\"env\":\"public\",\"show_samples\":false}",
+        )
+        assert !res.0
+        assert res.1.contains("\"response_id\":\"resp_1\"")
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        let insp = agent_call(
+            mut session,
+            mut rt,
+            81u64,
+            "inspect",
+            r#"{"response_id":"resp_1","op":"extract","paths":["path_with_namespace","star_count"]}"#,
+        )
+        assert !insp.0
+        assert insp.1.contains("gitlab-org/gitlab")
+        assert insp.1.contains("24000")
+        assert !insp.1.contains("\"error\"")
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
