@@ -245,7 +245,7 @@ test "egress policy blocks SSRF, cloud IMDS, traversal, and secret exfiltration"
         false
     } catch {
         PolicyError.CloudMetadataBlocked { .. } => true
-        PolicyError.InvalidUrl { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } => false
+        PolicyError.InvalidUrl { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } | PolicyError.CollectionWriteDenied | PolicyError.InvalidCollectionPath { .. } => false
     }
     assert imds_blocked
 
@@ -255,7 +255,7 @@ test "egress policy blocks SSRF, cloud IMDS, traversal, and secret exfiltration"
         false
     } catch {
         PolicyError.PrivateIpDenied { .. } => true
-        PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } => false
+        PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } | PolicyError.CollectionWriteDenied | PolicyError.InvalidCollectionPath { .. } => false
     }
     assert priv_blocked
 
@@ -267,7 +267,7 @@ test "egress policy blocks SSRF, cloud IMDS, traversal, and secret exfiltration"
         false
     } catch {
         PolicyError.SecretExfiltrationBlocked { .. } => true
-        PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } => false
+        PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.PathOutsideWorkspace { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } | PolicyError.CollectionWriteDenied | PolicyError.InvalidCollectionPath { .. } => false
     }
     assert exfil_blocked
 
@@ -277,7 +277,7 @@ test "egress policy blocks SSRF, cloud IMDS, traversal, and secret exfiltration"
         false
     } catch {
         PolicyError.PathOutsideWorkspace { .. } => true
-        PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } => false
+        PolicyError.InvalidUrl { .. } | PolicyError.CloudMetadataBlocked { .. } | PolicyError.PrivateIpDenied { .. } | PolicyError.BlockedHost { .. } | PolicyError.MethodDenied { .. } | PolicyError.SecretExfiltrationBlocked { .. } | PolicyError.BenchCapExceeded { .. } | PolicyError.InvalidPolicy { .. } | PolicyError.CollectionWriteDenied | PolicyError.InvalidCollectionPath { .. } => false
     }
     assert path_blocked
 }

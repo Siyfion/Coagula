@@ -87,6 +87,8 @@ denied_hosts = []
 allowed_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 # Folders the agent may open collection files from. Empty = only the folder the server starts in.
 workspace_roots = []
+# Allow coagula_save_request / coagula_save_workflow to write .coag.toml files inside workspace_roots.
+# allow_collection_writes = false
 
 [bench]
 max_requests = 1000

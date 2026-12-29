@@ -309,3 +309,34 @@ test "binary diffs report differences and workflow TOML clamps negatives and kee
     let rt = parse_collection_toml(serialize_collection_toml(col))?
     assert rt.workflows[0].steps[0].headers == col.workflows[0].steps[0].headers
 }
+
+test "policy parses allow_collection_writes and literal secret guard allows placeholders only" {
+    let pol = parse_policy_toml("[egress]\nallow_collection_writes = true\n")?
+    assert pol.allow_collection_writes
+    assert !EgressPolicy.mcp_default().allow_collection_writes
+
+    let templated = RequestSpec {
+        name: "safe",
+        method: .Post,
+        url: "https://api.example.com/login?api_key={{API_KEY}}",
+        headers: [Header { name: "Authorization", value: "Bearer {{TOKEN}}" }],
+        body: r#"{"password":"{{PASS}}","username":"ada"}"#,
+    }
+    assert find_literal_secret_in_request(templated) is .None
+
+    let bad_hdr = RequestSpec {
+        name: "bad_h",
+        method: .Get,
+        url: "https://api.example.com/me",
+        headers: [Header { name: "Authorization", value: "Bearer raw_token_abc", enabled: false }],
+    }
+    assert find_literal_secret_in_request(bad_hdr) is .Some(_)
+
+    let bad_redacted = RequestSpec {
+        name: "bad_r",
+        method: .Get,
+        url: "https://api.example.com/me",
+        headers: [Header { name: "Authorization", value: "[REDACTED]" }],
+    }
+    assert find_literal_secret_in_request(bad_redacted) is .Some(_)
+}

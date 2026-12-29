@@ -330,6 +330,111 @@ priv fn json_string_end(b: [u8], at: u64) -> u64 {
     b.len()
 }
 
+pub fn is_template_placeholder(s: str) -> bool {
+    s.contains("{{") && s.contains("}}")
+}
+
+/// Checks a request (URL userinfo/query, all headers, and JSON body credential fields) for
+/// literal secrets or `[REDACTED]` sentinels so agent write-back never persists credentials.
+pub fn find_literal_secret_in_request(spec: RequestSpec) -> Option<str> {
+    let url = spec.url
+    let ub: [u8] = url
+    let scheme_end = try { std.text.find(url, "://")? + 3u64 } catch { std.NotFound { .. } => 0u64 }
+    if scheme_end > 0u64 {
+        let auth_end = scheme_end
+        while auth_end < ub.len() && ub[auth_end] != 47u8 && ub[auth_end] != 63u8 && ub[auth_end] != 35u8 {
+            auth_end += 1u64
+        }
+        let at_pos = std.bytes.find_byte(ub, scheme_end, auth_end, 64u8)
+        if at_pos < auth_end {
+            let userinfo = std.text.from_utf8_slice(ub[scheme_end..at_pos]) ?? ""
+            if userinfo.len() > 0u64 && !is_template_placeholder(userinfo) {
+                return .Some("Refusing to save literal credential in URL userinfo. Use a {{VAR}} placeholder and declare VAR = \"env:ENV_NAME\" in the collection environment.")
+            }
+        }
+    }
+    let q = std.bytes.find_byte(ub, 0u64, ub.len(), 63u8)
+    if q < ub.len() {
+        let stop = std.bytes.find_byte(ub, q, ub.len(), 35u8)
+        let pos = q
+        while pos < stop {
+            let end = std.bytes.find_byte(ub, pos + 1u64, stop, 38u8)
+            let eq = std.bytes.find_byte(ub, pos + 1u64, end, 61u8)
+            if eq < end && is_credential_name(ub[(pos + 1u64)..eq]) {
+                let val = std.text.from_utf8_slice(ub[(eq + 1u64)..end]) ?? ""
+                if val.len() > 0u64 && !is_template_placeholder(val) {
+                    return .Some("Refusing to save literal credential in URL query parameter. Use a {{VAR}} placeholder and declare VAR = \"env:ENV_NAME\" in the collection environment.")
+                }
+            }
+            pos = end
+        }
+    }
+
+    for h in spec.headers {
+        if is_sensitive_header(h.name) {
+            let val = h.value.trim()
+            if val.len() > 0u64 {
+                if val.contains("[REDACTED]") {
+                    return .Some("Header '${h.name}' contains '[REDACTED]'. Replace it with a {{VAR}} placeholder and declare VAR = \"env:ENV_NAME\" in the collection environment.")
+                }
+                if !is_template_placeholder(val) {
+                    return .Some("Refusing to save literal credential in header '${h.name}'. Use a {{VAR}} placeholder and bind it via env:VAR.")
+                }
+            }
+        }
+    }
+
+    let b: [u8] = spec.body
+    let n = b.len()
+    let i: u64 = 0u64
+    while i < n {
+        let colon = std.bytes.find_byte(b, i, n, 58u8)
+        if colon == n { break }
+        i = colon + 1u64
+        while i < n && std.bytes.is_space(b[i]) { i += 1u64 }
+        if i == n || b[i] != 34u8 { continue }
+        let end = colon
+        while end > 0u64 && std.bytes.is_space(b[end - 1u64]) { end -= 1u64 }
+        if end == 0u64 || b[end - 1u64] != 34u8 { continue }
+        end -= 1u64
+        let start = end
+        let escaped = false
+        while start > 0u64 && b[start - 1u64] != 34u8 {
+            start -= 1u64
+            if b[start] == 92u8 { escaped = true }
+        }
+        if start > 0u64 && !escaped && is_credential_name(b[start..end]) {
+            let val_end = json_string_end(b, i)
+            if val_end > i + 2u64 {
+                let inner = std.text.from_utf8_slice(b[(i + 1u64)..(val_end - 1u64)]) ?? ""
+                if inner.len() > 0u64 && !is_template_placeholder(inner) {
+                    return .Some("Refusing to save literal credential in JSON body field. Replace it with a {{VAR}} placeholder and bind it via env:VAR.")
+                }
+            }
+            i = val_end
+        }
+    }
+    .None
+}
+
+/// Checks every step of a workflow for literal secrets or `[REDACTED]` sentinels.
+pub fn find_literal_secret_in_workflow(wf: WorkflowSpec) -> Option<str> {
+    for idx in 0..wf.steps.len() {
+        let st = wf.steps[idx]
+        let label = if st.name.len() > 0u64 { st.name.clone() } else { "step ${idx + 1u64}" }
+        let tmp = RequestSpec {
+            method: .Get,
+            url: st.url.clone(),
+            headers: st.headers.clone(),
+            body: st.body.clone(),
+        }
+        if find_literal_secret_in_request(tmp) is .Some(msg) {
+            return .Some("Step '$label': $msg")
+        }
+    }
+    .None
+}
+
 /// Replaces string values under credential-like JSON keys. Works on text that was cut off, so it
 /// can be used on previews. Text that is not JSON comes back unchanged.
 pub fn redact_credential_fields(text: str) -> str {

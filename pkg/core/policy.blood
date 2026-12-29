@@ -19,6 +19,7 @@ pub struct EgressPolicy {
     pub secret_rules: Vec<SecretRule> = [],
     pub max_bench_requests: u64 = 1000u64,
     pub max_bench_concurrency: u64 = 32u64,
+    pub allow_collection_writes: bool = false,
 }
 
 /// Safe default for untrusted / AI-driven MCP sessions:
@@ -35,6 +36,7 @@ pub fn EgressPolicy.local_dev() -> EgressPolicy {
         block_cloud_metadata: true,
         max_bench_requests: 1000000u64,
         max_bench_concurrency: 1024u64,
+        allow_collection_writes: true,
     }
 }
 
@@ -47,6 +49,8 @@ pub enum PolicyError {
     MethodDenied { method: str },
     SecretExfiltrationBlocked { env_var: str, host: str },
     PathOutsideWorkspace { path: str },
+    CollectionWriteDenied,
+    InvalidCollectionPath { path: str, reason: str },
     BenchCapExceeded { field: str, requested: u64, limit: u64 },
     InvalidPolicy { message: str },
 }
@@ -72,6 +76,8 @@ pub fn PolicyError.describe(e: PolicyError) -> str {
         .MethodDenied { method } => "Blocked: the policy does not allow $method requests."
         .SecretExfiltrationBlocked { env_var, host } => "Blocked: the policy does not allow sending $env_var to $host."
         .PathOutsideWorkspace { path } => "Blocked: '$path' is outside the allowed folders. Use a path inside the working folder, or ask the user to add it to workspace_roots."
+        .CollectionWriteDenied => "Blocked: the policy does not allow writing collection files. Set allow_collection_writes = true under [egress] in coagula-policy.toml."
+        .InvalidCollectionPath { path, reason } => "Blocked: '$path' $reason."
         .BenchCapExceeded { field, requested, limit } => "Blocked: $field=$requested is over the policy limit of $limit."
         .InvalidPolicy { message } => "Invalid policy: $message"
     }
@@ -577,6 +583,57 @@ pub fn check_policy_path_resolved(policy: EgressPolicy, path: str) needs { std.s
     fail .PathOutsideWorkspace { path: path.clone() }
 }
 
+/// Validates that writing a `.coag.toml` collection at `path` is allowed by policy and
+/// stays inside resolved `workspace_roots` (or CWD when `workspace_roots` is empty),
+/// even when the target file does not yet exist.
+pub fn check_policy_write_path_resolved(policy: EgressPolicy, path: str) needs { std.sys.Fs } fails { PolicyError } {
+    if !policy.allow_collection_writes {
+        fail .CollectionWriteDenied
+    }
+    if !ascii_lower(path).ends_with(".coag.toml") {
+        fail .InvalidCollectionPath { path: path.clone(), reason: "must end with .coag.toml" }
+    }
+    check_policy_path(policy, path)?
+    let resolved_target = try { std.sys.Fs.resolve(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound {
+                fail .PathOutsideWorkspace { path: path.clone() }
+            }
+            let parent = try { std.path.parent(path)? } catch { std.NotFound { .. } => "." }
+            let probe = if parent.len() == 0u64 { "." } else { parent }
+            try { std.sys.Fs.resolve(probe)? } catch {
+                std.sys.IoError { .. } => fail .PathOutsideWorkspace { path: path.clone() }
+            }
+        }
+    }
+    let norm = match clean_lexical_path(resolved_target) {
+        .Ok(n) => n
+        .Err(_) => fail .PathOutsideWorkspace { path: path.clone() }
+    }
+    if policy.workspace_roots.len() == 0u64 {
+        let cwd = try { std.sys.Fs.resolve(".")? } catch {
+            std.sys.IoError { .. } => fail .PathOutsideWorkspace { path: path.clone() }
+        }
+        if clean_lexical_path(cwd) is .Ok(r) {
+            if path_under_root(norm, r) {
+                return
+            }
+        }
+        fail .PathOutsideWorkspace { path: path.clone() }
+    }
+    for root in policy.workspace_roots {
+        let resolved_root = try { std.sys.Fs.resolve(root)? } catch {
+            std.sys.IoError { .. } => root.clone()
+        }
+        if clean_lexical_path(resolved_root) is .Ok(r) {
+            if path_under_root(norm, r) {
+                return
+            }
+        }
+    }
+    fail .PathOutsideWorkspace { path: path.clone() }
+}
+
 /// Validates load-test request and concurrency ceilings against the active policy.
 pub fn check_policy_bench(policy: EgressPolicy, requests: u64, concurrency: u64) fails { PolicyError } {
     if requests > policy.max_bench_requests {
@@ -659,6 +716,7 @@ pub fn parse_policy_toml(src: str) -> EgressPolicy fails { PolicyError } {
                     "denied_hosts" => pol.denied_hosts = policy_strings(key, e.value)?
                     "allowed_methods" => pol.allowed_methods = policy_strings(key, e.value)?
                     "workspace_roots" => pol.workspace_roots = policy_strings(key, e.value)?
+                    "allow_collection_writes" => pol.allow_collection_writes = policy_bool(key, e.value)?
                     _ => fail .InvalidPolicy { message: "unknown key '$key'" }
                 }
                 "bench" => match e.key {

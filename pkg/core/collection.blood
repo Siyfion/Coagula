@@ -224,6 +224,107 @@ priv fn write_workflow(mut out: std.bytes.Bytes, wf: WorkflowSpec) {
     }
 }
 
+/// Inserts or updates a request in-place by name to keep Git diffs minimal.
+/// Returns `true` if an existing request was updated, `false` if created.
+pub fn upsert_request(mut col: Collection, req: RequestSpec) -> bool {
+    for i in 0..col.requests.len() {
+        if col.requests[i].name == req.name {
+            col.requests[i] = req.clone()
+            return true
+        }
+    }
+    col.requests.push(req.clone())
+    false
+}
+
+/// Inserts or updates a workflow in-place by name to keep Git diffs minimal.
+/// Returns `true` if an existing workflow was updated, `false` if created.
+pub fn upsert_workflow(mut col: Collection, wf: WorkflowSpec) -> bool {
+    for i in 0..col.workflows.len() {
+        if col.workflows[i].name == wf.name {
+            col.workflows[i] = wf.clone()
+            return true
+        }
+    }
+    col.workflows.push(wf.clone())
+    false
+}
+
+/// Inserts or updates an environment variable reference, rejecting plaintext `secret:` literals.
+pub fn upsert_env_var(mut col: Collection, env_name: str, key: str, value: str) -> Result<(), str> {
+    if key.trim().len() == 0u64 {
+        return .Err("Environment variable name must not be empty.")
+    }
+    if value.starts_with("secret:") {
+        return .Err("Refusing to save plaintext 'secret:' value for '$key'. Use 'env:OS_VAR' instead.")
+    }
+    let target_name = if env_name.trim().len() > 0u64 {
+        env_name.trim()
+    } else if col.envs.len() > 0u64 {
+        col.envs[0].name.clone()
+    } else {
+        "default"
+    }
+    let env_idx: Option<u64> = for i in 0..col.envs.len() {
+        if col.envs[i].name == target_name {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let idx = match env_idx {
+        .Some(i) => i
+        .None => {
+            col.envs.push(Environment.new(target_name))
+            col.envs.len() - 1u64
+        }
+    }
+    let new_var = if value.starts_with("env:") {
+        let vb: [u8] = value
+        let os_name = (std.text.from_utf8_slice(vb[4..vb.len()]) ?? "").trim()
+        if os_name.len() == 0u64 {
+            return .Err("Environment variable reference for '$key' must name an OS variable after 'env:'.")
+        }
+        EnvVar {
+            key: key.clone(),
+            value: "",
+            secret: true,
+            source: .OsEnv { var_name: os_name },
+        }
+    } else {
+        EnvVar {
+            key: key.clone(),
+            value: value.clone(),
+            secret: false,
+            source: .Literal,
+        }
+    }
+    for j in 0..col.envs[idx].vars.len() {
+        if col.envs[idx].vars[j].key == key {
+            col.envs[idx].vars[j] = new_var
+            return .Ok(())
+        }
+    }
+    col.envs[idx].vars.push(new_var)
+    .Ok(())
+}
+
+/// Atomically writes `col` to `path` via a sibling temp file + rename.
+pub fn save_collection_atomic(path: str, col: Collection) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = serialize_collection_toml(col)
+    let seed = std.sys.Fs.temp_seed("coag")
+    let tmp = "${path}.tmp.${seed.0}.${seed.1}"
+    std.sys.Fs.write(tmp, std.bytes.of_str(text))?
+    try {
+        std.sys.Fs.rename(tmp, path)?
+    } catch {
+        e => {
+            let _ = std.sys.Fs.remove(tmp) ?? ()
+            fail e
+        }
+    }
+}
+
 /// Serializes a `Collection` back to clean `.coag.toml` text.
 pub fn serialize_collection_toml(col: Collection) -> str {
     let out = std.bytes.Bytes.with_capacity(512u64)

@@ -206,6 +206,40 @@ priv struct HistoryArgs {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
+priv struct SaveRequestArgs {
+    pub file: str,
+    pub name: str,
+    pub description: str,
+    pub from_response_id: str = "",
+    pub method: str = "",
+    pub url: str = "",
+    pub headers: Vec<coagula.core.Header> = [],
+    pub body: str = "",
+    pub env: str = "",
+    pub env_vars: Map<str, str> = Map.new<str, str>(),
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SaveWorkflowArgs {
+    pub file: str,
+    pub name: str,
+    pub description: str,
+    pub steps: Vec<coagula.core.WorkflowStep>,
+    pub env: str = "",
+    pub env_vars: Map<str, str> = Map.new<str, str>(),
+}
+
+@derive(std.Json)
+priv struct SaveResult {
+    pub file: str,
+    pub action: str,
+    pub name: str,
+    pub total: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
 priv struct ShapeArgs {
     pub json: str,
     pub max_depth: u64 = 4u64,
@@ -479,6 +513,24 @@ pub fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
         true,
         false,
     )?)
+    tools.push(make_tool(
+        "coagula_save_request",
+        "Save or update a named request in a .coag.toml collection (from inline fields or from_response_id). Requires policy allow_collection_writes=true and rejects literal credentials; use {{VAR}} with env_vars referencing env:OS_VAR.",
+        "{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"description\":{\"type\":\"string\",\"description\":\"Required reason/purpose for future agents\"},\"from_response_id\":{\"type\":\"string\",\"description\":\"Seed request from a cached response_id\"},\"method\":{\"type\":\"string\",\"enum\":[\"GET\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\",\"HEAD\",\"OPTIONS\"]},\"url\":{\"type\":\"string\"},\"headers\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"name\",\"value\"]}},\"body\":{\"type\":\"string\"},\"env\":{\"type\":\"string\",\"description\":\"Environment to upsert env_vars into\"},\"env_vars\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Non-secret values or env:OS_VAR references\"}},\"required\":[\"file\",\"name\",\"description\"],\"additionalProperties\":false}",
+        false,
+        false,
+        true,
+        false,
+    )?)
+    tools.push(make_tool(
+        "coagula_save_workflow",
+        "Save or update a named workflow in a .coag.toml collection. Requires policy allow_collection_writes=true, rejects literal credentials and session-local from_response_id steps.",
+        "{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"description\":{\"type\":\"string\",\"description\":\"Required reason/purpose for future agents\"},\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"request\":{\"type\":\"string\"},\"method\":{\"type\":\"string\",\"default\":\"GET\"},\"url\":{\"type\":\"string\"},\"headers\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"name\",\"value\"]}},\"body\":{\"type\":\"string\"},\"extract\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"var_name\":{\"type\":\"string\"},\"json_path\":{\"type\":\"string\"},\"secret\":{\"type\":\"boolean\"}},\"required\":[\"var_name\",\"json_path\"]}},\"assert_status\":{\"type\":\"integer\"},\"assert_path\":{\"type\":\"string\"},\"assert_contains\":{\"type\":\"string\"},\"assert_no_graphql_errors\":{\"type\":\"boolean\"},\"max_retries\":{\"type\":\"integer\"},\"allow_unsafe_retries\":{\"type\":\"boolean\"}}}},\"env\":{\"type\":\"string\"},\"env_vars\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}},\"required\":[\"file\",\"name\",\"description\",\"steps\"],\"additionalProperties\":false}",
+        false,
+        false,
+        true,
+        false,
+    )?)
     mcp.Catalog.new(mcp.Catalog.Spec { tools })?
 }
 
@@ -618,7 +670,7 @@ priv fn send_and_show(
     prepare_for_agent(mut outcome.response)
     let final_url = if same_url { "" } else { outcome.response.url.clone() }
     let missing = outcome.missing_vars.clone()
-    let id = rt.cache.store(outcome.response)
+    let id = rt.cache.store_with_request(outcome.response, .Some(outcome.scrubbed_request.clone()))
     show_response(rt.cache.entries[rt.cache.entries.len() - 1u64], id, out, final_url, missing)
 }
 
@@ -800,7 +852,7 @@ priv fn apply_auth_ref(
     })
     env.vars = kept
     for h in mut spec.headers {
-        if coagula.core.ascii_eq_ignore_case(h.name, hdr_name) {
+        if coagula.core.ascii_eq_ignore_case_any(h.name, hdr_name) {
             h.enabled = false
         }
     }
@@ -1498,7 +1550,7 @@ priv fn handle_introspect(call: mcp.Tool.Call, mut rt: Runtime) -> mcp.Tool.Resu
     maybe_record_mcp_history(mut rt, outcome.scrubbed_request, outcome.response, outcome.secrets_used.view_of())
     prepare_for_agent(mut outcome.response)
     let status = outcome.response.status
-    let id = rt.cache.store(outcome.response)
+    let id = rt.cache.store_with_request(outcome.response, .Some(outcome.scrubbed_request.clone()))
     let body = rt.cache.entries[rt.cache.entries.len() - 1u64].response.body.view_of()
     let root = if one_type { "data.__type" } else { "data.__schema" }
     let found = try { coagula.core.extract_json_path(body, root)? } catch {
@@ -1572,6 +1624,222 @@ priv fn handle_import_curl(call: mcp.Tool.Call) -> mcp.Tool.Result {
     mcp.Tool.Result.text(std.json.encode(safe))
 }
 
+priv fn collection_stem(path: str) -> str {
+    let base = try { std.path.file_name(path)? } catch { std.NotFound { .. } => path.clone() }
+    if base.ends_with(".coag.toml") && base.len() > 10u64 {
+        let b: [u8] = base
+        return std.text.from_utf8_slice(b[0..(b.len() - 10u64)]) ?? "collection"
+    }
+    if base.len() > 0u64 { base } else { "collection" }
+}
+
+priv fn load_or_create_collection(file: str) -> Result<coagula.core.Collection, str> needs { std.sys.Fs } {
+    let text_res: Result<Option<str>, str> = try {
+        let t = std.sys.Fs.read_text(file)?
+        .Ok(.Some(t))
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound {
+                .Ok(.None)
+            } else {
+                .Err("Cannot read '$file': $kind.")
+            }
+        }
+        std.Malformed { .. } => .Err("'$file' is not valid UTF-8.")
+    }
+    match text_res {
+        .Err(msg) => .Err(msg)
+        .Ok(.None) => .Ok(coagula.core.Collection { name: collection_stem(file) })
+        .Ok(.Some(text)) => try {
+            .Ok(coagula.core.parse_collection_toml(text)?)
+        } catch {
+            e => .Err("'$file' is not a valid collection: $e")
+        }
+    }
+}
+
+priv fn apply_env_vars_sorted(
+    mut col: coagula.core.Collection,
+    env_name: str,
+    vars: Map<str, str>,
+) -> Result<(), str> {
+    let keys: Vec<str> = vars.keys()
+    keys.sort()
+    for k in keys {
+        let v = vars.get(k) catch { std.NotFound { .. } => continue }
+        coagula.core.upsert_env_var(mut col, env_name, k, v)?
+    }
+    .Ok(())
+}
+
+priv fn handle_save_request(call: mcp.Tool.Call, rt: Runtime) -> mcp.Tool.Result needs { std.sys.Fs } {
+    let args = try { call.decode<SaveRequestArgs>()? } catch { e => return bad_args(e.format()) }
+    try { coagula.core.check_policy_write_path_resolved(rt.policy, args.file)? } catch {
+        e => return mcp.Tool.Result.error(e.describe())
+    }
+    let name = args.name.trim()
+    if name.len() == 0u64 {
+        return mcp.Tool.Result.error("name must not be empty. Nothing was saved.")
+    }
+    let desc = args.description.trim()
+    if desc.len() == 0u64 {
+        return mcp.Tool.Result.error("description is required so future agents understand this saved request. Nothing was saved.")
+    }
+
+    let spec = if args.from_response_id.len() > 0u64 {
+        let idx = rt.cache.index_of(args.from_response_id) ?? {
+            return mcp.Tool.Result.error("No cached response '${args.from_response_id}'. Use coagula_inspect op=list to see available IDs. Nothing was saved.")
+        }
+        let base_req = match rt.cache.entries[idx].request {
+            .Some(r) => r.clone()
+            .None => return mcp.Tool.Result.error("Cached response '${args.from_response_id}' has no request metadata. Pass method and url explicitly. Nothing was saved.")
+        }
+        if args.method.len() > 0u64 {
+            base_req.method = match parse_method(args.method) {
+                .Ok(m) => m
+                .Err(msg) => return mcp.Tool.Result.error(msg)
+            }
+        }
+        if args.url.len() > 0u64 {
+            base_req.url = args.url.clone()
+        }
+        if args.body.len() > 0u64 {
+            base_req.body = args.body.clone()
+        }
+        for nh in args.headers {
+            let kept: Vec<coagula.core.Header> = []
+            for eh in base_req.headers {
+                if !coagula.core.ascii_eq_ignore_case_any(eh.name, nh.name) {
+                    kept.push(eh.clone())
+                }
+            }
+            kept.push(nh.clone())
+            base_req.headers = kept
+        }
+        base_req.name = name.clone()
+        base_req.description = desc
+        base_req
+    } else {
+        if args.url.trim().len() == 0u64 {
+            return mcp.Tool.Result.error("url is required when not using from_response_id. Nothing was saved.")
+        }
+        let method = if args.method.len() == 0u64 {
+            coagula.core.HttpMethod.Get
+        } else {
+            match parse_method(args.method) {
+                .Ok(m) => m
+                .Err(msg) => return mcp.Tool.Result.error(msg)
+            }
+        }
+        coagula.core.RequestSpec {
+            name: name.clone(),
+            method,
+            url: args.url.clone(),
+            description: desc,
+            headers: args.headers.clone(),
+            body: args.body.clone(),
+        }
+    }
+
+    if coagula.core.find_literal_secret_in_request(spec) is .Some(msg) {
+        return mcp.Tool.Result.error("$msg Nothing was saved.")
+    }
+    let col = match load_or_create_collection(args.file) {
+        .Ok(c) => c
+        .Err(msg) => return mcp.Tool.Result.error(msg)
+    }
+    if apply_env_vars_sorted(mut col, args.env, args.env_vars) is .Err(msg) {
+        return mcp.Tool.Result.error("$msg Nothing was saved.")
+    }
+    let updated = coagula.core.upsert_request(mut col, spec)
+    try { coagula.core.save_collection_atomic(args.file, col)? } catch {
+        std.sys.IoError { kind, .. } => return mcp.Tool.Result.error("Cannot save '${args.file}': $kind.")
+    }
+    mcp.Tool.Result.text(std.json.encode(SaveResult {
+        file: args.file,
+        action: if updated { "updated" } else { "created" },
+        name,
+        total: col.requests.len(),
+    }))
+}
+
+priv fn handle_save_workflow(call: mcp.Tool.Call, rt: Runtime) -> mcp.Tool.Result needs { std.sys.Fs } {
+    let args = try { call.decode<SaveWorkflowArgs>()? } catch { e => return bad_args(e.format()) }
+    try { coagula.core.check_policy_write_path_resolved(rt.policy, args.file)? } catch {
+        e => return mcp.Tool.Result.error(e.describe())
+    }
+    let name = args.name.trim()
+    if name.len() == 0u64 {
+        return mcp.Tool.Result.error("name must not be empty. Nothing was saved.")
+    }
+    let desc = args.description.trim()
+    if desc.len() == 0u64 {
+        return mcp.Tool.Result.error("description is required so future agents understand this saved workflow. Nothing was saved.")
+    }
+    if args.steps.len() == 0u64 {
+        return mcp.Tool.Result.error("steps must not be empty. Nothing was saved.")
+    }
+    for i in 0..args.steps.len() {
+        let st = args.steps[i]
+        let label = if st.name.len() > 0u64 { st.name.clone() } else { "step ${i + 1u64}" }
+        if st.from_response_id.len() > 0u64 {
+            return mcp.Tool.Result.error("Step '$label': persisted workflow steps cannot include session-local from_response_id. Nothing was saved.")
+        }
+        if st.request.len() == 0u64 {
+            if st.url.trim().len() == 0u64 {
+                return mcp.Tool.Result.error("Step '$label': missing URL or saved request name. Nothing was saved.")
+            }
+            if coagula.core.HttpMethod.from_str(st.method) is .None {
+                return mcp.Tool.Result.error("Step '$label': unknown method '${st.method}'. Nothing was saved.")
+            }
+        }
+        if st.assert_path.len() > 0u64 {
+            try { coagula.core.check_json_path(st.assert_path)? } catch {
+                e => return mcp.Tool.Result.error("Step '$label' assert_path: ${e.describe()} Nothing was saved.")
+            }
+        }
+        for ext in st.extract {
+            if ext.var_name.trim().len() == 0u64 {
+                return mcp.Tool.Result.error("Step '$label': extract var_name must not be empty. Nothing was saved.")
+            }
+            try { coagula.core.check_json_path(ext.json_path)? } catch {
+                e => return mcp.Tool.Result.error("Step '$label' extract '${ext.var_name}': ${e.describe()} Nothing was saved.")
+            }
+        }
+    }
+    let wf = coagula.core.WorkflowSpec {
+        name: name.clone(),
+        description: desc,
+        steps: args.steps.clone(),
+    }
+    if coagula.core.find_literal_secret_in_workflow(wf) is .Some(msg) {
+        return mcp.Tool.Result.error("$msg Nothing was saved.")
+    }
+    let col = match load_or_create_collection(args.file) {
+        .Ok(c) => c
+        .Err(msg) => return mcp.Tool.Result.error(msg)
+    }
+    for i in 0..wf.steps.len() {
+        let st = wf.steps[i]
+        if st.request.len() > 0u64 && col.runnable_request(st.request) is .None {
+            return mcp.Tool.Result.error("Step '${st.name}': no saved request named '${st.request}' in '${args.file}'. Save the request first. Nothing was saved.")
+        }
+    }
+    if apply_env_vars_sorted(mut col, args.env, args.env_vars) is .Err(msg) {
+        return mcp.Tool.Result.error("$msg Nothing was saved.")
+    }
+    let updated = coagula.core.upsert_workflow(mut col, wf)
+    try { coagula.core.save_collection_atomic(args.file, col)? } catch {
+        std.sys.IoError { kind, .. } => return mcp.Tool.Result.error("Cannot save '${args.file}': $kind.")
+    }
+    mcp.Tool.Result.text(std.json.encode(SaveResult {
+        file: args.file,
+        action: if updated { "updated" } else { "created" },
+        name,
+        total: col.workflows.len(),
+    }))
+}
+
 priv fn handle_shape(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.tasks.Tasks } {
     let args = try { call.decode<ShapeArgs>()? } catch { e => return bad_args(e.format()) }
     let b: [u8] = args.json
@@ -1603,6 +1871,8 @@ pub fn dispatch_tool_with_runtime(
         "coagula_history" => handle_history(call, mut rt)
         "coagula_import_curl" => handle_import_curl(call)
         "coagula_shape" => handle_shape(call)
+        "coagula_save_request" => handle_save_request(call, rt)
+        "coagula_save_workflow" => handle_save_workflow(call, rt)
         _ => mcp.Tool.Result.error("Unknown tool: ${call.name}")
     }
 }
