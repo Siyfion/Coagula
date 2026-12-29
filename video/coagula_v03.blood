@@ -1,0 +1,673 @@
+/// Coagula v0.3.0 Launch Film — Blood-Trailer Edition (49.0 s, 120 BPM, VO-Locked to Algieba).
+/// Visual language modeled directly on Blood's release film:
+///   - Pure #000000 pitch-black void + burning scarlet halation (low ambient floor)
+///   - Zero dashboard chrome, zero card clutter, zero bouncing drop
+///   - One monumental serif idea + one bespoke geometric/physical visual per shot
+namespace bloodshot.coagula_v03
+
+priv const W: f32 = 960.0
+priv const H: f32 = 540.0
+
+// Verified Linux system TTF paths
+priv const FACE_SERIF_BOLD: u8 = 16u8
+priv const FACE_SERIF: u8 = 17u8
+priv const FACE_DISPLAY: u8 = 18u8
+priv const FACE_CODE: u8 = 19u8
+
+// Pitch-Black Void & Glowing Scarlet Phosphor palette
+priv const BLACK: ui.Color = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+priv const VOID: ui.Color = ui.Color.srgb(8u8, 6u8, 7u8, 1.0)
+priv const INV_RED: ui.Color = ui.Color.srgb(235u8, 66u8, 58u8, 1.0)
+priv const CRIMSON: ui.Color = ui.Color.srgb(204u8, 26u8, 40u8, 1.0)
+priv const CRIMSON_DIM: ui.Color = ui.Color.srgb(122u8, 18u8, 28u8, 1.0)
+priv const CRIMSON_FAINT: ui.Color = ui.Color.srgb(52u8, 10u8, 14u8, 1.0)
+priv const SCARLET: ui.Color = ui.Color.srgb(255u8, 62u8, 48u8, 1.0)
+priv const HOT_RED: ui.Color = ui.Color.srgb(255u8, 104u8, 88u8, 1.0)
+priv const SOFT_RED: ui.Color = ui.Color.srgb(228u8, 108u8, 102u8, 1.0)
+
+// Exact millisecond shot boundaries (VO raw timestamps + 600ms silent lead-in)
+priv const T_S2: u64        = 4_500_000_000u64   // "We retired the desktop GUI."
+priv const T_S2_FRAME: u64  = 6_550_000_000u64   // "Nine point four megabytes. Headless. Zero GPU deps."
+priv const T_S3: u64        = 11_600_000_000u64  // "20 MB of JSON -> crushed to 238 B in 6 ms."
+priv const T_S4: u64        = 19_900_000_000u64  // "Wrong field name? Inspect offline. Still 1 request."
+priv const T_S5: u64        = 25_000_000_000u64  // "Zero duplicate writes." (inverted crimson slam)
+priv const T_S6: u64        = 27_400_000_000u64  // "17 MCP tools — or 7 in core mode."
+priv const T_S6_SEC: u64    = 31_200_000_000u64  // "Secrets stay bound... Verified calls save to Git."
+priv const T_S7: u64        = 37_300_000_000u64  // "Nearly 2M req/s on Linux. Written in Blood."
+priv const T_S8: u64        = 41_300_000_000u64  // "Coagula 0.3. MIT. Dev and staging at coagula.dev."
+priv const T_END: u64       = 49_000_000_000u64  // 49.0 s total (clean silent tail)
+
+priv const VO_PATH: str = "target/vo_v03_48k.wav"
+
+priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(120.0) }
+
+priv fn ease_snap(u: f32) -> f32 {
+    bloodshot.ease_at(bloodshot.Ease.snap(), ui.clamp01(u))
+}
+
+priv fn ease_expo_out(u: f32) -> f32 {
+    bloodshot.ease_at(bloodshot.Ease.ExpoOut, ui.clamp01(u))
+}
+
+priv fn ease_in_out(u: f32) -> f32 {
+    let x = ui.clamp01(u)
+    x * x * (3.0 - 2.0 * x)
+}
+
+priv fn with_alpha(c: ui.Color, a: f32) -> ui.Color {
+    ui.Color { a: ui.clamp01(a), ..c }
+}
+
+priv fn t_sec(t: u64) -> f32 {
+    (t.to_f64() / 1_000_000_000.0).to_f32()
+}
+
+priv fn fill_glow(mut st: bloodshot.Stage, cx: f32, cy: f32, rx: f32, ry: f32, col: ui.Color, alpha: f32) {
+    if rx <= 0.5 || ry <= 0.5 || alpha <= 0.002 { return }
+    let x0 = std.f32.max(0.0, cx - rx)
+    let y0 = std.f32.max(0.0, cy - ry)
+    let x1 = std.f32.min(W, cx + rx)
+    let y1 = std.f32.min(H, cy + ry)
+    if x1 <= x0 || y1 <= y0 { return }
+    st.light(ui.engine.quad(
+        ui.Rect.new(x0, y0, x1 - x0, y1 - y0), ui.Rect.zero(),
+        ui.engine.QUAD_GLOW, 0u32, 0.0, 0.0,
+        col, ui.Color.clear(), 0.45, 0.0, 0.0, ui.clamp01(alpha),
+    ))
+}
+
+priv fn put_line(
+    mut v: ui.View<bloodshot.PreviewMsg>,
+    mut st: bloodshot.Stage,
+    key: str,
+    text: str,
+    x: f32,
+    y: f32,
+    style: bloodshot.TypeStyle,
+) {
+    st.type_line(mut v, key, text, bloodshot.StyledTextSpec { x, y, style })
+}
+
+priv fn draw_centered_line(
+    mut v: ui.View<bloodshot.PreviewMsg>,
+    mut st: bloodshot.Stage,
+    key: str,
+    text: str,
+    y: f32,
+    size_pt: f32,
+    face: u8,
+    ink: ui.Color,
+    loose: f32,
+) {
+    if text.len == 0 || ink.a <= 0.004 { return }
+    let lh = bloodshot.line_height(size_pt)
+    let g = st.place_at(mut v, key, ui.Rect.new(24.0, y, W - 48.0, lh))
+    let ts = v.style(ui.Style {
+        font: ui.Font.aligned(size_pt, face, ui.TextAlign.Center),
+        color: .Some(ink),
+    })
+    v.text_box("t", text, ui.Sizing.Fixed { pt: W - 48.0 }, ui.Sizing.Fixed { pt: lh }, ts)
+    if loose > 0.0 { st.glide_last_at(v, loose) }
+    v.end(move g)
+}
+
+priv fn draw_laser(mut st: bloodshot.Stage, x0: f32, y: f32, len: f32, head: f32, flare: f32, glow: f32, ts: f32, alpha: f32) {
+    if len <= 2.0 || alpha <= 0.004 || head <= 0.002 { return }
+    let rect = bloodshot.gpu.optical_beam_rect(x0, y, len, 28.0)
+    st.shader(
+        rect,
+        bloodshot.gpu.ShaderKind.OpticalBeam {
+            head: ui.clamp01(head),
+            flare_energy: flare,
+            tint: bloodshot.gpu.BEAM_CRIMSON,
+            glow,
+            core_pt: 1.1,
+            needle_pt: 14.0,
+            seed: 3.0,
+        },
+        ts,
+        ui.clamp01(alpha),
+    )
+}
+
+priv fn fill_black(mut v: ui.View<bloodshot.PreviewMsg>) {
+    let _ = bloodshot.draw_panel(mut v, "bg_blk", ui.Rect.new(0.0, 0.0, W, H), bloodshot.PanelSpec { fill: BLACK })
+}
+
+priv fn blood_grade() -> bloodshot.gpu.CinemaGrade {
+    bloodshot.gpu.CinemaGrade {
+        pyramid_bloom: true
+        anamorphic_stretch: 1.4
+        bloom_threshold: 0.48
+        bloom_radius_px: 58.0
+        bloom_intensity: 0.46
+        halation_intensity: 0.72
+        ca_px: 0.7
+        vignette: 0.42
+        grain: 0.018
+        ambient_rgb: ui.Color.srgb(24u8, 3u8, 4u8, 1.0)
+        ambient_strength: 0.18
+        ambient_radius: 0.85
+    }
+}
+
+@derive(Copy)
+pub struct CoagulaBloodRig {
+    pub dummy: f32,
+}
+
+// ── SHOT 1 (0.00s - 4.50s): Title Rising Over Dark Water (F706, NO drop!) ───
+priv fn draw_shot1(t: u64, mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    fill_black(mut v)
+    let now = t_sec(t)
+    let rise_u = ease_expo_out(bloodshot.ramp(t, bloodshot.ms(520), bloodshot.ms(900)))
+    let sub_u = ease_expo_out(bloodshot.ramp(t, bloodshot.ms(1850), bloodshot.ms(550)))
+
+    // Rippling dark wine water on bottom half only (horizon at y = 308)
+    let none = bloodshot.gpu.InkPulse.none()
+    let p0 = bloodshot.gpu.InkPulse.fired(W * 0.5, 314.0, 0.62, now, 1.55)
+    let p1 = bloodshot.gpu.InkPulse.fired(W * 0.5, 324.0, 1.86, now, 1.10)
+    let water = bloodshot.gpu.InkWater {
+        emerge: rise_u,
+        drop_x: W * 0.5,
+        drop_y: 308.0,
+        wine_boost: 1.85,
+        pulse_boost: 1.65,
+        stir: 0.55,
+        zoom: 1.0,
+        ground: BLACK,
+        pulses: [p0, p1, none, none, none, none],
+    }
+    st.ink_water(ui.Rect.new(0.0, 308.0, W, H - 308.0), water, now)
+
+    // Crimson reflection shimmer beneath the wordmark
+    fill_glow(mut st, W * 0.5, 290.0, 410.0, 120.0, CRIMSON, 0.34 * rise_u)
+    fill_glow(mut st, W * 0.5, 355.0, 340.0, 62.0, SCARLET, 0.16 * rise_u)
+
+    // Razor-thin horizon line
+    let _ = bloodshot.draw_panel(
+        mut v, "s1_horiz",
+        ui.Rect.new(84.0, 307.0, W - 168.0, 1.5),
+        bloodshot.PanelSpec { fill: with_alpha(SCARLET, 0.72 * rise_u) },
+    )
+
+    // Monumental serif COAGULA rising cleanly above the waterline
+    let ty = 172.0 - 20.0 * rise_u
+    draw_centered_line(
+        mut v, mut st, "s1_title", "COAGULA",
+        ty, 134.0, FACE_SERIF_BOLD,
+        with_alpha(SCARLET, rise_u),
+        if rise_u < 0.999 { 1.0 } else { 0.0 },
+    )
+
+    // Subtle glowing reflection bands across the dark water
+    for i in 0..4u64 {
+        let ry = 320.0 + i.to_f32() * 9.0
+        let rw = 360.0 - i.to_f32() * 54.0 + 18.0 * (now * 2.2 + i.to_f32()).sin()
+        let _ = bloodshot.draw_panel(
+            mut v, "s1_ref_$i",
+            ui.Rect.new((W - rw) * 0.5, ry, rw, 1.8),
+            bloodshot.PanelSpec { fill: with_alpha(CRIMSON, (0.28 - i.to_f32() * 0.055) * rise_u) },
+        )
+    }
+
+    draw_centered_line(
+        mut v, mut st, "s1_sub", "THE API RUNTIME FOR AI AGENTS",
+        388.0, 16.0, FACE_CODE,
+        with_alpha(HOT_RED, sub_u),
+        0.0,
+    )
+}
+
+// ── SHOT 2 (4.50s - 11.60s): GUI Slash -> Framed Minimalism (F4944) ─────────
+priv fn draw_shot2(t: u64, mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    fill_black(mut v)
+    let now = t_sec(t)
+
+    if t < T_S2_FRAME {
+        // 4.50s..6.55s: "We retired the desktop GUI."
+        let u = ease_snap(bloodshot.ramp(t, T_S2, bloodshot.ms(260)))
+        let beam_u = ease_expo_out(bloodshot.ramp(t, bloodshot.ms(5050), bloodshot.ms(460)))
+        fill_glow(mut st, W * 0.5, 270.0, 390.0, 120.0, CRIMSON, 0.28 * u)
+        draw_centered_line(mut v, mut st, "s2_k", "WE RETIRED", 142.0, 22.0, FACE_CODE, SOFT_RED, 0.0)
+        draw_centered_line(mut v, mut st, "s2_gui", "DESKTOP GUI", 196.0, 102.0, FACE_DISPLAY, with_alpha(SCARLET, u), if u < 0.999 { 1.0 } else { 0.0 })
+        draw_laser(mut st, 118.0, 266.0, W - 236.0, beam_u, bloodshot.gpu.FLARE_ERUPT * 0.75, 1.15, now, 0.95)
+    } else {
+        // 6.55s..11.60s: Pure Blood F4944 homage — ONE razor-thin crimson frame on #000000
+        let fu = ease_snap(bloodshot.ramp(t, T_S2_FRAME, bloodshot.ms(240)))
+        let h_u = ease_expo_out(bloodshot.ramp(t, bloodshot.ms(8350), bloodshot.ms(280)))
+        let g_u = ease_expo_out(bloodshot.ramp(t, bloodshot.ms(9350), bloodshot.ms(340)))
+
+        fill_glow(mut st, W * 0.5, 252.0, 310.0, 120.0, CRIMSON, 0.28 * fu)
+        draw_centered_line(mut v, mut st, "s2_top", "HEADLESS", 118.0, 16.0, FACE_CODE, with_alpha(HOT_RED, h_u), 0.0)
+
+        let _ = bloodshot.draw_panel(
+            mut v, "s2_box",
+            ui.Rect.new(210.0, 156.0, 540.0, 190.0),
+            bloodshot.PanelSpec {
+                radius: 0.0,
+                fill: ui.Color.clear(),
+                border: with_alpha(SCARLET, 0.92 * fu),
+                border_w: 1.5,
+            },
+        )
+        draw_centered_line(mut v, mut st, "s2_sz", "9.36 MiB", 192.0, 94.0, FACE_SERIF_BOLD, with_alpha(SCARLET, fu), if fu < 0.999 { 1.0 } else { 0.0 })
+        draw_centered_line(mut v, mut st, "s2_gpu", "ZERO GPU DEPENDENCIES  ·  LINUX / MACOS / WINDOWS", 386.0, 14.0, FACE_CODE, with_alpha(SOFT_RED, g_u), 0.0)
+    }
+}
+
+// ── SHOT 3 (11.60s - 19.90s): Twin Hydraulic Press Crush (F1413 homage) ──────
+priv fn draw_shot3(t: u64, mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    fill_black(mut v)
+    let now = t_sec(t)
+
+    let intro_u = ease_expo_out(bloodshot.ramp(t, T_S3, bloodshot.ms(360)))
+    // Coagula press slams down fast at 13.64s..15.70s; jq creeps sluggishly
+    let crush_u = ease_in_out(bloodshot.ramp(t, bloodshot.ms(13640), bloodshot.ms(2000)))
+    let jq_u = ease_in_out(bloodshot.ramp(t, bloodshot.ms(13640), bloodshot.ms(3400)))
+    let mult_u = ease_snap(bloodshot.ramp(t, bloodshot.ms(17350), bloodshot.ms(300)))
+    let spark_a = bloodshot.ramp(t, bloodshot.ms(15450), bloodshot.ms(120)) * (1.0 - bloodshot.ramp(t, bloodshot.ms(15900), bloodshot.ms(450)))
+
+    // Left hero typography (Blood F1413 composition: COMPRESS / 23.8x / AS FAST)
+    fill_glow(mut st, 220.0, 250.0, 230.0, 175.0, CRIMSON, 0.28 + 0.16 * mult_u)
+    put_line(mut v, mut st, "s3_k1", "20 MiB JSON", 64.0, 128.0, bloodshot.TypeStyle.new(26.0, FACE_SERIF, with_alpha(SOFT_RED, intro_u)))
+    put_line(mut v, mut st, "s3_big", "23.8x", 56.0, 168.0, bloodshot.TypeStyle.new(112.0, FACE_SERIF_BOLD, with_alpha(SCARLET, 0.18 + 0.82 * mult_u)))
+    put_line(mut v, mut st, "s3_k2", "AS FAST", 64.0, 304.0, bloodshot.TypeStyle.new(44.0, FACE_SERIF, with_alpha(HOT_RED, mult_u)))
+    put_line(mut v, mut st, "s3_sub", "6.24 ms vs 148.27 ms JQ 1.8.2", 64.0, 368.0, bloodshot.TypeStyle.new(12.5, FACE_CODE, with_alpha(SOFT_RED, mult_u)))
+
+    // Right side: Twin Hydraulic Compression Presses (Coagula left, jq right)
+    let base_y: f32 = 438.0
+    let p_w: f32 = 178.0
+    let c_x: f32 = 478.0
+    let j_x: f32 = 716.0
+
+    // Coagula press (crushes 250pt data stack -> razor-thin 22pt 238 B sliver!)
+    let c_stack_h: f32 = 250.0 - 228.0 * crush_u
+    let c_head_y: f32 = base_y - c_stack_h - 24.0
+    // Heavy piston rod from ceiling
+    let _ = bloodshot.draw_panel(mut v, "s3_crod", ui.Rect.new(c_x + p_w * 0.5 - 12.0, 0.0, 24.0, c_head_y), bloodshot.PanelSpec { fill: CRIMSON_DIM, border: SCARLET, border_w: 1.2 })
+    // Press head plate
+    let _ = bloodshot.draw_panel(mut v, "s3_chead", ui.Rect.new(c_x - 8.0, c_head_y, p_w + 16.0, 24.0), bloodshot.PanelSpec { fill: CRIMSON, border: HOT_RED, border_w: 1.4 })
+    // Compressed hatched stack
+    st.shader(ui.Rect.new(c_x, base_y - c_stack_h, p_w, c_stack_h), bloodshot.gpu.ShaderKind.hatch(1.0, SCARLET), now, 1.0)
+    let _ = bloodshot.draw_panel(mut v, "s3_cbase", ui.Rect.new(c_x - 10.0, base_y, p_w + 20.0, 4.0), bloodshot.PanelSpec { fill: SCARLET })
+    if crush_u > 0.72 {
+        let lbl_a = ui.clamp01((crush_u - 0.72) / 0.28)
+        put_line(mut v, mut st, "s3_238", "238 B", c_x + 42.0, c_head_y - 34.0, bloodshot.TypeStyle.new(26.0, FACE_CODE, with_alpha(HOT_RED, lbl_a)))
+    }
+    if spark_a > 0.01 {
+        draw_laser(mut st, c_x - 36.0, base_y - 12.0, p_w + 72.0, 1.0, bloodshot.gpu.FLARE_ERUPT, 1.25, now, spark_a)
+    }
+    put_line(mut v, mut st, "s3_clbl", "COAGULA", c_x + 48.0, 456.0, bloodshot.TypeStyle.new(13.0, FACE_CODE, HOT_RED))
+
+    // jq 1.8.2 press (barely compresses — stays tall and sluggish)
+    let j_stack_h: f32 = 250.0 - 52.0 * jq_u
+    let j_head_y: f32 = base_y - j_stack_h - 24.0
+    let _ = bloodshot.draw_panel(mut v, "s3_jrod", ui.Rect.new(j_x + p_w * 0.5 - 12.0, 0.0, 24.0, j_head_y), bloodshot.PanelSpec { fill: CRIMSON_FAINT, border: CRIMSON_DIM, border_w: 1.0 })
+    let _ = bloodshot.draw_panel(mut v, "s3_jhead", ui.Rect.new(j_x - 8.0, j_head_y, p_w + 16.0, 24.0), bloodshot.PanelSpec { fill: CRIMSON_FAINT, border: CRIMSON_DIM, border_w: 1.0 })
+    st.shader(ui.Rect.new(j_x, base_y - j_stack_h, p_w, j_stack_h), bloodshot.gpu.ShaderKind.hatch(1.0, CRIMSON_DIM), now, 0.85)
+    let _ = bloodshot.draw_panel(mut v, "s3_jbase", ui.Rect.new(j_x - 10.0, base_y, p_w + 20.0, 4.0), bloodshot.PanelSpec { fill: CRIMSON_DIM })
+    put_line(mut v, mut st, "s3_jlbl", "JQ 1.8.2", j_x + 44.0, 456.0, bloodshot.TypeStyle.new(13.0, FACE_CODE, SOFT_RED))
+}
+
+// ── SHOT 4 (19.90s - 25.00s): Two-Line Code + Glowing Ring (F7769 homage) ────
+priv fn draw_shot4(t: u64, mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    fill_black(mut v)
+    let u = ease_expo_out(bloodshot.ramp(t, T_S4, bloodshot.ms(320)))
+    let fix_field = t >= bloodshot.ms(21720)
+    let one_u = ease_snap(bloodshot.ramp(t, bloodshot.ms(23600), bloodshot.ms(240)))
+
+    // Two stark glowing lines of code centered at top (Blood F7769 style)
+    let code_line = if fix_field {
+        "coagula_inspect(\"resp_1\", \"star_count\")"
+    } else {
+        "coagula_inspect(\"resp_1\", \"stargazers_count\")"
+    }
+    draw_centered_line(mut v, mut st, "s4_l1", code_line, 74.0, 24.0, FACE_CODE, with_alpha(HOT_RED, u), 0.0)
+
+    // Second line with solid crimson highlight box around `1`
+    put_line(mut v, mut st, "s4_l2a", "http_requests {", 276.0, 120.0, bloodshot.TypeStyle.new(26.0, FACE_CODE, with_alpha(SCARLET, u)))
+    let hi_x: f32 = 524.0
+    let _ = bloodshot.draw_panel(
+        mut v, "s4_one_bg",
+        ui.Rect.new(hi_x, 117.0, 44.0, 38.0),
+        bloodshot.PanelSpec { fill: if one_u > 0.5 { SCARLET } else { CRIMSON_FAINT }, border: SCARLET, border_w: 1.5 },
+    )
+    put_line(mut v, mut st, "s4_one_txt", "1", hi_x + 14.0, 120.0, bloodshot.TypeStyle.new(26.0, FACE_CODE, if one_u > 0.5 { BLACK } else { HOT_RED }))
+    put_line(mut v, mut st, "s4_l2b", "}", 586.0, 120.0, bloodshot.TypeStyle.new(26.0, FACE_CODE, with_alpha(SCARLET, u)))
+
+    // Vertical glowing scarlet wire straight down into the resp_1 cache dial
+    let cx: f32 = 480.0
+    let cy: f32 = 342.0
+    let r: f32 = 112.0
+    let _ = bloodshot.draw_panel(mut v, "s4_wire", ui.Rect.new(cx - 1.0, 156.0, 2.0, cy - r - 156.0), bloodshot.PanelSpec { fill: with_alpha(SCARLET, u) })
+
+    // Glowing circular cache ring built from border radius + subtle inner radial sweep
+    fill_glow(mut st, cx, cy, 165.0, 165.0, CRIMSON, 0.34 * u)
+    let _ = bloodshot.draw_panel(
+        mut v, "s4_ring",
+        ui.Rect.new(cx - r, cy - r, r * 2.0, r * 2.0),
+        bloodshot.PanelSpec {
+            radius: r,
+            fill: ui.Color.clear(),
+            border: with_alpha(SCARLET, u),
+            border_w: 2.5,
+        },
+    )
+    let _ = bloodshot.draw_panel(
+        mut v, "s4_ring_in",
+        ui.Rect.new(cx - r + 14.0, cy - r + 14.0, (r - 14.0) * 2.0, (r - 14.0) * 2.0),
+        bloodshot.PanelSpec {
+            radius: r - 14.0,
+            fill: ui.Color.clear(),
+            border: with_alpha(CRIMSON_DIM, 0.85 * u),
+            border_w: 1.0,
+        },
+    )
+    // 4 cardinal ticks around the dial
+    let _ = bloodshot.draw_panel(mut v, "s4_t0", ui.Rect.new(cx - 1.0, cy - r + 4.0, 2.0, 14.0), bloodshot.PanelSpec { fill: HOT_RED })
+    let _ = bloodshot.draw_panel(mut v, "s4_t1", ui.Rect.new(cx - 1.0, cy + r - 18.0, 2.0, 14.0), bloodshot.PanelSpec { fill: HOT_RED })
+    let _ = bloodshot.draw_panel(mut v, "s4_t2", ui.Rect.new(cx - r + 4.0, cy - 1.0, 14.0, 2.0), bloodshot.PanelSpec { fill: HOT_RED })
+    let _ = bloodshot.draw_panel(mut v, "s4_t3", ui.Rect.new(cx + r - 18.0, cy - 1.0, 14.0, 2.0), bloodshot.PanelSpec { fill: HOT_RED })
+
+    // Center cache handle inside dial
+    draw_centered_line(mut v, mut st, "s4_rid", "resp_1", cy - 24.0, 38.0, FACE_CODE, HOT_RED, 0.0)
+    let status_lbl = if fix_field { "HIT  ·  24,000" } else { "OFFLINE CACHE" }
+    draw_centered_line(mut v, mut st, "s4_rsub", status_lbl, cy + 28.0, 13.0, FACE_CODE, with_alpha(SOFT_RED, u), 0.0)
+}
+
+// ── SHOT 5 (25.00s - 27.40s): Full-Bleed Inverted Crimson Slam (F11301) ──────
+priv fn draw_shot5(t: u64, mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    let u = ease_snap(bloodshot.ramp(t, T_S5, bloodshot.ms(160)))
+    let _ = bloodshot.draw_panel(mut v, "s5_bg", ui.Rect.new(0.0, 0.0, W, H), bloodshot.PanelSpec { fill: INV_RED })
+    draw_centered_line(mut v, mut st, "s5_1", "ZERO", 78.0, 148.0, FACE_SERIF_BOLD, VOID, if u < 0.999 { 1.0 } else { 0.0 })
+    draw_centered_line(mut v, mut st, "s5_2", "DUPLICATES.", 258.0, 110.0, FACE_SERIF_BOLD, VOID, if u < 0.999 { 1.0 } else { 0.0 })
+}
+
+// ── SHOT 6 (27.40s - 37.30s): Chip Array (F6357) + Secret Redaction ─────────
+priv fn draw_shot6(t: u64, mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    fill_black(mut v)
+    if t < T_S6_SEC {
+        // 27.40s..31.20s: AGENT { [][][][][][][] } RUNTIME (17 -> 7 core chips)
+        let u = ease_expo_out(bloodshot.ramp(t, T_S6, bloodshot.ms(320)))
+        let slim_u = ease_in_out(bloodshot.ramp(t, bloodshot.ms(29480), bloodshot.ms(450)))
+
+        fill_glow(mut st, W * 0.5, 270.0, 420.0, 140.0, CRIMSON, 0.28 * u)
+        draw_centered_line(mut v, mut st, "s6_top", "AGENT", 56.0, 108.0, FACE_SERIF_BOLD, with_alpha(SCARLET, u), 0.0)
+        draw_centered_line(mut v, mut st, "s6_bot", "RUNTIME", 322.0, 108.0, FACE_SERIF_BOLD, with_alpha(SCARLET, u), 0.0)
+
+        // Curly braces + 17 glowing hardware chips centered
+        put_line(mut v, mut st, "s6_bl", "{", 118.0, 212.0, bloodshot.TypeStyle.new(66.0, FACE_SERIF, with_alpha(HOT_RED, u)))
+        put_line(mut v, mut st, "s6_br", "}", 804.0, 212.0, bloodshot.TypeStyle.new(66.0, FACE_SERIF, with_alpha(HOT_RED, u)))
+
+        let chip_w: f32 = 28.0
+        let chip_gap: f32 = 10.0
+        let total_w: f32 = 17.0 * chip_w + 16.0 * chip_gap
+        let x0: f32 = (W - total_w) * 0.5
+        for i in 0..17u64 {
+            let is_core = i < 7u64
+            let a = if is_core { u } else { u * (1.0 - 0.82 * slim_u) }
+            let cx = x0 + i.to_f32() * (chip_w + chip_gap)
+            let _ = bloodshot.draw_panel(
+                mut v, "chip_$i",
+                ui.Rect.new(cx, 232.0, chip_w, 42.0),
+                bloodshot.PanelSpec {
+                    radius: 4.0,
+                    fill: with_alpha(CRIMSON, a),
+                    border: with_alpha(HOT_RED, a),
+                    border_w: 1.4,
+                },
+            )
+        }
+        let cap = if slim_u > 0.3 { "17 MCP TOOLS  ->  7 CORE  (-57%)" } else { "17 MCP TOOLS" }
+        draw_centered_line(mut v, mut st, "s6_cap", cap, 468.0, 14.0, FACE_CODE, HOT_RED, 0.0)
+    } else {
+        // 31.20s..37.30s: Secret redaction bar + Git write-back frame
+        let redact_u = ease_expo_out(bloodshot.ramp(t, bloodshot.ms(31750), bloodshot.ms(500)))
+        let git_u = ease_expo_out(bloodshot.ramp(t, bloodshot.ms(35100), bloodshot.ms(380)))
+
+        fill_glow(mut st, W * 0.5, 198.0, 360.0, 88.0, CRIMSON, 0.24)
+        let _ = bloodshot.draw_panel(
+            mut v, "s6_sbox",
+            ui.Rect.new(124.0, 128.0, 712.0, 118.0),
+            bloodshot.PanelSpec { radius: 0.0, fill: VOID, border: SCARLET, border_w: 1.4 },
+        )
+        put_line(mut v, mut st, "s6_hdr", "Authorization: Bearer", 162.0, 174.0, bloodshot.TypeStyle.new(20.0, FACE_CODE, HOT_RED))
+        let rw = 356.0 * redact_u
+        if rw > 0.5 {
+            let _ = bloodshot.draw_panel(
+                mut v, "s6_red",
+                ui.Rect.new(436.0, 170.0, rw, 34.0),
+                bloodshot.PanelSpec { radius: 1.5, fill: with_alpha(SCARLET, ui.clamp01(redact_u * 2.5)) },
+            )
+        }
+        draw_centered_line(mut v, mut st, "s6_slbl", "HOST-BOUND [SECRETS]  ·  NEVER IN MODEL CONTEXT", 268.0, 13.5, FACE_CODE, SOFT_RED, 0.0)
+
+        let _ = bloodshot.draw_panel(
+            mut v, "s6_gbox",
+            ui.Rect.new(186.0, 336.0, 588.0, 86.0),
+            bloodshot.PanelSpec { radius: 0.0, fill: with_alpha(VOID, git_u), border: with_alpha(SCARLET, git_u), border_w: 1.4 },
+        )
+        draw_centered_line(mut v, mut st, "s6_git", "coagula_save_request  ->  .coag.toml", 364.0, 21.0, FACE_CODE, with_alpha(HOT_RED, git_u), if git_u > 0.001 && git_u < 0.999 { 1.0 } else { 0.0 })
+        draw_centered_line(mut v, mut st, "s6_glbl", "VERIFIED CALLS SAVED STRAIGHT TO GIT", 446.0, 13.5, FACE_CODE, with_alpha(SOFT_RED, git_u), if git_u > 0.001 && git_u < 0.999 { 1.0 } else { 0.0 })
+    }
+}
+
+// ── SHOT 7 (37.30s - 41.30s): Stark Benchmark (F2825 homage) ────────────────
+priv fn draw_shot7(t: u64, mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    fill_black(mut v)
+    let now = t_sec(t)
+    let u = ease_expo_out(bloodshot.ramp(t, bloodshot.ms(37650), bloodshot.ms(1400)))
+    let b_u = ease_snap(bloodshot.ramp(t, bloodshot.ms(40250), bloodshot.ms(280)))
+
+    fill_glow(mut st, 250.0, 230.0, 260.0, 140.0, CRIMSON, 0.30 * u)
+    put_line(mut v, mut st, "s7_k", "100,000 REQUESTS", 62.0, 96.0, bloodshot.TypeStyle.new(26.0, FACE_SERIF, SOFT_RED))
+
+    let rps_m: f32 = 1.99 * u
+    let whole: i64 = rps_m.to_i64()
+    let frac: i64 = ((rps_m - whole.to_f32()) * 100.0).to_i64()
+    let fpad = if frac < 10i64 { "0$frac" } else { "$frac" }
+    put_line(mut v, mut st, "s7_num", "$whole.${fpad}M/s", 56.0, 142.0, bloodshot.TypeStyle.new(104.0, FACE_SERIF_BOLD, SCARLET))
+    put_line(mut v, mut st, "s7_coag", "COAGULA", 62.0, 294.0, bloodshot.TypeStyle.new(54.0, FACE_SERIF, HOT_RED))
+    put_line(mut v, mut st, "s7_meta", "LINUX i9  ·  p50 0.012 ms  ·  p99 0.024 ms", 62.0, 386.0, bloodshot.TypeStyle.new(12.5, FACE_CODE, SOFT_RED))
+
+    // Right side: two clean glowing CausticBars + WRITTEN IN BLOOD
+    let bx: f32 = 524.0
+    let bw: f32 = 378.0
+    put_line(mut v, mut st, "s7_l1", "COAGULA  1,985,581 req/s", bx, 128.0, bloodshot.TypeStyle.new(12.5, FACE_CODE, HOT_RED))
+    st.shader(
+        ui.Rect.new(bx, 154.0, bw, 28.0),
+        bloodshot.gpu.ShaderKind.CausticBar { frac: std.f32.max(0.04, 1.0 * u), energy: 0.92, seed: 5.0, hatch_alpha: 0.9, muted: 0.0, knock_x0: 0.0, knock_x1: 0.0, sheet: true },
+        now, 1.0,
+    )
+    put_line(mut v, mut st, "s7_l2", "LOCAL GET  4.17 ms  (3.1x CURL)", bx, 212.0, bloodshot.TypeStyle.new(12.5, FACE_CODE, SOFT_RED))
+    st.shader(
+        ui.Rect.new(bx, 238.0, bw, 24.0),
+        bloodshot.gpu.ShaderKind.CausticBar { frac: std.f32.max(0.04, 0.32 * u), energy: 0.45, seed: 9.0, hatch_alpha: 0.7, muted: 0.0, knock_x0: 0.0, knock_x1: 0.0, sheet: true },
+        now, 1.0,
+    )
+
+    if b_u > 0.01 {
+        put_line(mut v, mut st, "s7_wi", "WRITTEN IN", bx, 314.0, bloodshot.TypeStyle.new(13.0, FACE_CODE, with_alpha(SOFT_RED, b_u)))
+        put_line(mut v, mut st, "s7_bl", "BLOOD", bx, 338.0, bloodshot.TypeStyle.new(66.0, FACE_SERIF_BOLD, with_alpha(SCARLET, b_u)))
+    }
+}
+
+// ── SHOT 8 (41.30s - 49.00s): Quiet Crimson Spark Lockup (F12714, NO bounce!) ─
+priv fn draw_shot8(t: u64, mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    fill_black(mut v)
+    let now = t_sec(t)
+    let title_u = ease_expo_out(bloodshot.ramp(t, T_S8, bloodshot.ms(550)))
+    let mit_u = ease_expo_out(bloodshot.ramp(t, bloodshot.ms(43500), bloodshot.ms(400)))
+    let url_u = ease_expo_out(bloodshot.ramp(t, bloodshot.ms(45100), bloodshot.ms(450)))
+
+    // Calm, stationary crimson glow + CausticDrop fading gently IN PLACE (zero bounce!)
+    fill_glow(mut st, W * 0.5, 240.0, 380.0, 160.0, CRIMSON, 0.30 * title_u)
+    let dw = 56.0 * 0.752 / 0.98272
+    st.shader(
+        ui.Rect.new((W - dw) * 0.5, 108.0, dw, 56.0),
+        bloodshot.gpu.ShaderKind.CausticDrop { time_scale: 0.9, sheet: false, solid: false },
+        now,
+        0.92 * title_u,
+    )
+    draw_centered_line(mut v, mut st, "s8_title", "COAGULA", 190.0, 114.0, FACE_SERIF_BOLD, with_alpha(SCARLET, title_u), 0.0)
+    draw_centered_line(mut v, mut st, "s8_ver", "v0.3.0  ·  MIT", 334.0, 18.0, FACE_CODE, with_alpha(HOT_RED, mit_u), 0.0)
+    draw_centered_line(mut v, mut st, "s8_url", "coagula.dev", 384.0, 32.0, FACE_SERIF, with_alpha(SCARLET, url_u), 0.0)
+    draw_centered_line(mut v, mut st, "s8_foot", "dev & staging (pre-alpha TLS)  ·  github.com/Siyfion/Coagula", 448.0, 12.0, FACE_CODE, with_alpha(SOFT_RED, url_u), 0.0)
+}
+
+impl bloodshot.Painter for CoagulaBloodRig {
+    fn draw(_rig: CoagulaBloodRig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let root_st = v.style(ui.Style {})
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            stage.set_cinema_grade(blood_grade())
+            if t < T_S2 {
+                draw_shot1(t, mut stage, mut v)
+            } else if t < T_S3 {
+                draw_shot2(t, mut stage, mut v)
+            } else if t < T_S4 {
+                draw_shot3(t, mut stage, mut v)
+            } else if t < T_S5 {
+                draw_shot4(t, mut stage, mut v)
+            } else if t < T_S6 {
+                draw_shot5(t, mut stage, mut v)
+            } else if t < T_S7 {
+                draw_shot6(t, mut stage, mut v)
+            } else if t < T_S8 {
+                draw_shot7(t, mut stage, mut v)
+            } else {
+                draw_shot8(t, mut stage, mut v)
+            }
+        }
+    }
+}
+
+priv fn build_soundtrack(wav_path: str) needs { std.sys.Fs } fails { bloodshot.Error } {
+    let g = clock()
+    let dur_ns = T_END
+
+    // Load Algieba 48kHz stereo voiceover master if staged locally (target/vo_v03_48k.wav)
+    let vo_opt: Option<audio.Buffer> = try {
+        .Some(bloodshot.read_wav(VO_PATH)?)
+    } catch {
+        _ => .None
+    }
+    let has_vo = !(vo_opt is .None)
+    let music_gain: f32 = if has_vo { -17.0 } else { -11.0 }
+
+    // Dark, restrained 120 BPM D-minor groove tucked cleanly beneath the narration
+    let music_dur = g.beat_ns(85) // 42.5 s starting at 4.50s -> ends 47.0 s (clean 2.0 s tail)
+    let score = audio.Score.new(audio.Groove.straight(120.0), audio.Key.d_minor(), music_dur)
+    let kit = audio.Rack.braun_kit().tight(0.84).punch(0.85)
+    let pluck = audio.Rack.glass_fm_pluck().bright(0.60)
+
+    score.drums(kit, .Kick, 1u32, 21u32, "x...x...x...x...", "8...6...7...6...")
+    score.drums(kit, .ClosedHat, 1u32, 21u32, "..x.x.x...x.x.x.", "4.2.3.2...4.2.3.")
+    score.drums(kit, .Clap, 2u32, 21u32, "....x.......x...", "....6.......6...")
+    score.pluck(pluck, 1u32, 21u32, "1...3...5...1...", "6...5...6...5...", 4)
+    score.tail_fade(g.beat_ns(77))
+    let music_buf = score.bounce_raw(audio.KitBank.empty())
+
+    let mix = bloodshot.MixGraph.new(dur_ns, 48000u32)
+    match vo_opt {
+        .Some(vo_buf) => mix.add_voice(vo_buf, 0u64, 0u64, dur_ns, 0.0)
+        .None => ()
+    }
+    mix.add_music(music_buf, T_S2, 0u64, music_dur, music_gain)
+
+    // Subtle beat-locked cinema foley hits (tucked cleanly under Algieba)
+    mix.foley.add_cinema_impact(0.58, 44.0, -9.0)
+    mix.foley.wipe_zip(bloodshot.ms(5050), 180.0, 0.0, 0.20)
+    mix.foley.stamp_thunk(T_S2_FRAME, 0.0, 0.24)
+    mix.foley.add_cinema_impact(13.64, 46.0, -10.0)
+    mix.foley.wipe_zip(bloodshot.ms(15450), 210.0, 0.2, 0.22)
+    mix.foley.verify_chime(bloodshot.ms(21720), .Tactile)
+    mix.foley.add_cinema_impact(25.00, 42.0, -6.5)
+    mix.foley.stamp_thunk(bloodshot.ms(31750), 0.0, 0.25)
+    mix.foley.add_cinema_impact(37.65, 46.0, -9.5)
+    mix.foley.add_cinema_impact(41.35, 44.0, -8.5)
+    mix.foley.verify_chime(bloodshot.ms(45100), .Accent)
+
+    let bounced = mix.bounce_report()
+    bloodshot.write_wav_i16(wav_path, bounced.buffer)?
+}
+
+priv fn build_scene(wav_path: str) -> bloodshot.Scene<CoagulaBloodRig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let tl = bloodshot.Timeline.new()
+    let _ = tl.beat("TitleWater", 0u64)
+    let _ = tl.beat("GuiSlash", T_S2)
+    let _ = tl.beat("FramedSize", T_S2_FRAME)
+    let _ = tl.beat("PressCrush", T_S3)
+    let _ = tl.beat("CacheDial", T_S4)
+    let _ = tl.beat("ZeroDuplicates", T_S5)
+    let _ = tl.beat("ChipArray", T_S6)
+    let _ = tl.beat("SecretGit", T_S6_SEC)
+    let _ = tl.beat("LoadBench", T_S7)
+    let _ = tl.beat("EndLockup", T_S8)
+
+    let cam = bloodshot.CameraRig.build(mut tl, W, H)
+    build_soundtrack(wav_path)?
+
+    bloodshot.Scene<CoagulaBloodRig> {
+        title: "Coagula v0.3.0 Launch (Blood-Trailer Edition)",
+        duration_ns: T_END,
+        tl: tl.compile()?,
+        spec: bloodshot.CanvasSpec {
+            shutter_samples: bloodshot.SubSamples(1u8),
+            ..bloodshot.CanvasSpec.hd1080p60()
+        },
+        rig: CoagulaBloodRig { dummy: 0.0 },
+        camera: .Some(cam),
+        auto_glide: true,
+        fonts: [
+            bloodshot.FontSpec { slot: FACE_SERIF_BOLD, spec: "/usr/share/fonts/liberation/LiberationSerif-Bold.ttf" },
+            bloodshot.FontSpec { slot: FACE_SERIF, spec: "/usr/share/fonts/liberation/LiberationSerif-Regular.ttf" },
+            bloodshot.FontSpec { slot: FACE_DISPLAY, spec: "/usr/share/fonts/TTF/DejaVuSerifCondensed-Bold.ttf" },
+            bloodshot.FontSpec { slot: FACE_CODE, spec: "/usr/share/fonts/liberation/LiberationMono-Bold.ttf" },
+        ],
+        images: [],
+        cuts: [T_S2, T_S2_FRAME, T_S3, T_S4, T_S5, T_S6, T_S6_SEC, T_S7, T_S8],
+        audio: [bloodshot.AudioClip.single(wav_path)],
+    }
+}
+
+pub fn coagula_v03_scene() -> bloodshot.Scene<CoagulaBloodRig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    build_scene("target/coagula_v03.wav")?
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        match params.finish()? {
+            .Some(opts) => {
+                let tmp_dir = std.sys.temp_dir()
+                let (pid, nonce) = std.sys.Fs.temp_seed("coagula-v03")
+                let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-coagula-v03-${pid}-${nonce}.wav")
+                defer { std.sys.Fs.remove(wav) ?? () }
+                bloodshot.run_scene_cli(build_scene(wav)?, opts)
+            }
+            .None => 0u8
+        }
+    } catch {
+        e => { std.sys.Stdio.eprintln("Coagula v0.3: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try {
+            let tmp_dir = std.sys.temp_dir()
+            let (pid, nonce) = std.sys.Fs.temp_seed("coagula-v03")
+            let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-coagula-v03-${pid}-${nonce}.wav")
+            defer { std.sys.Fs.remove(wav) ?? () }
+            bloodshot.run_cli(build_scene(wav)?)
+        } catch {
+            e => { std.sys.Stdio.eprintln("Coagula v0.3: ${e.detail}"); 1u8 }
+        }
+    }
+}

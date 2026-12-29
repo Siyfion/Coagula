@@ -2,7 +2,7 @@
 
 **Coagula 0.3.0** is **the headless API runtime for AI agents** — a single native executable written 100% in [Blood](https://blood-lang.org/) with zero GPU dependencies. Prebuilt binaries ship for Linux (`x86_64`, `arm64`), macOS (`arm64`), and Windows (`x86_64`). Send HTTP or GraphQL requests once, inspect cached responses offline by `response_id`, recover from failed extractions with zero duplicate writes, enforce host-bound secrets and egress policies, persist verified requests back to `.coag.toml`, and run load tests, concurrent races, structural diffs, and multi-step workflows from the CLI or a **17-tool stdio MCP server**.
 
-[Website](https://coagula.dev/) · [Roadmap](ROADMAP.md) · [SKILL.md](SKILL.md) · [Agent guide](https://coagula.dev/llms.txt) · [Benchmarks](#benchmarks) · [Launch Film](https://coagula.dev/#film) ([Bloodshot source](video/coagula_launch.blood))
+[Website](https://coagula.dev/) · [Roadmap](ROADMAP.md) · [SKILL.md](SKILL.md) · [Agent guide](https://coagula.dev/llms.txt) · [Benchmarks](#benchmarks) · [Launch Film](https://coagula.dev/#film) ([Bloodshot source](video/coagula_v03.blood))
 
 ## Build and run
 
