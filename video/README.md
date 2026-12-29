@@ -1,34 +1,33 @@
-# Coagula Launch Film — v3 Audio-Locked Director's Cut (Bloodshot)
+# Coagula v0.3.0 Launch Film — Blood-Trailer Edition (Bloodshot)
 
-The 68-second 1080p60 launch announcement film for **Coagula** is authored 100% in Blood using [Bloodshot](https://github.com/anomalyco/bloodshot) — combining Bloodshot's native `InkWater` backdrop, `CausticDrop` ruby-glass shader, volumetric `OpticalBeam` laser scans, `CausticBar` hatched benchmark bars, and `CinemaGrade.crimson_cinema()` 35mm halation/bloom, locked millisecond-for-millisecond to the `Algieba` voiceover + Gothic Cathedral Choir `"COAGULA"` drop.
+The 49-second 1080p30 launch film for **Coagula v0.3.0** is authored 100% in Blood using [Bloodshot](https://github.com/anomalyco/bloodshot) (`video/coagula_v03.blood`). Modeled on Blood's release film aesthetic: pure `#000000` pitch-black void, burning scarlet halation (`CinemaGrade` low-ambient crimson bloom), dark rippling `InkWater`, volumetric `OpticalBeam` lasers, twin hydraulic compression presses, inverted full-bleed crimson slam cards, glowing `CausticBar`s, and a 120 BPM D-minor groove locked to `Algieba` voiceover narration.
 
-The film shows the launch build. See the [current benchmarks](../README.md#benchmarks) and [desktop screenshot](../docs/workbench-macos.png) for the latest version.
+The original v0.2 launch film remains archived at [`video/coagula_launch.blood`](coagula_launch.blood).
 
-## Film Structure (68.0 s · 120 BPM · 4,080 Frames @ 1920×1080 60fps)
+## Film Structure (49.0 s · 120 BPM · 1,470 Frames @ 1920×1080 30fps)
 
-| Act | Time | Content |
+| Shot | Time | Visual & VO Beat |
 | --- | --- | --- |
-| 1A | `00:00.0 – 00:04.0` | Cold open (`"We built an API workbench in Blood. And it's called..."`) + descending ruby `CausticDrop` over dark-wine `InkWater` |
-| 1B | `00:04.0 – 00:08.5` | **Gothic Cathedral Choir `"CO-AA-GYOO-LAAAA..."` drop** — volumetric `OpticalBeam` waterline slash erupting glowing Georgia Bold **`COAGULA`** |
-| 1C | `00:08.5 – 00:12.2` | Beat 17 120 BPM synth groove kicks in + `ZERO ELECTRON. ZERO GARBAGE COLLECTOR.` |
-| 2 | `00:12.2 – 00:16.8` | Phrase-locked kinetic slams: `WE KILLED ELECTRON.` → `LOGIN WALLS.` → `FIRST, SOME NUMBERS.` |
-| 3 | `00:16.8 – 00:24.6` | Proportional 32-unit footprint collapse: `350 MB+` (`ELECTRON API CLIENTS`) → **`10.5 MiB macOS · 11.1 MiB Win`** (`~32× SMALLER`) |
-| 4 | `00:24.6 – 00:34.1` | Volumetric `OpticalBeam` laser sweeps 20 MiB JSON block + `CausticBar` race → **`19.2×`** (macOS `9.86 ms`) & **`24.0×`** (Windows `15.39 ms`) vs C `jq 1.8.2` (`163×` vs PowerShell) |
-| 5 | `00:34.1 – 00:46.8` | Highlighted `$ coagula bench -n 100000 -c 32` + dual-OS sustained counter **`205,315/s`** (M4 Max) → **`689,807/s`** (Windows i9) + 6-row `CausticBar` histogram + **`1.38× – 1.59× FASTER THAN RUST OHA · ZERO UNSAFE CODE`** |
-| 6 | `00:46.8 – 00:54.4` | Split-screen `>_ AGENT SESSION` (`REDACTED PRE-TRUNCATE`, `IMDS / SSRF BLOCKED`, `0 network calls · SQLite`) + live **Native GPU Workbench** screenshot (`97.9 MiB RSS`) |
-| 7 | `00:54.4 – 01:01.8` | Word-synced glowing circuit bus: **`ONE BINARY. SIX SURFACES.`** (CLI · GPU UI · TUI · 13-tool MCP · 690k Load Bench · Git `.coag.toml`) |
-| 8 | `01:01.8 – 01:08.0` | Final **`COAGULA` / `COAGULA.DEV`** lockup (`github.com/Siyfion/coagula · MIT · written 100% in Blood`) |
+| 1 | `00:00.0 – 00:04.5` | Burning scarlet **`COAGULA`** rising above dark shimmering crimson waterline (`InkWater`) |
+| 2 | `00:04.5 – 00:11.6` | **`WE RETIRED / DESKTOP GUI`** slashed by `OpticalBeam` → pitch-black razor-thin scarlet frame: `HEADLESS` / **`9.36 MiB`** |
+| 3 | `00:11.6 – 00:19.9` | Twin **hydraulic compression press** crushing `20 MiB JSON` → **`238 B`** beside **`23.8× AS FAST`** vs sluggish `jq 1.8.2` |
+| 4 | `00:19.9 – 00:25.0` | Stark two-line code (`coagula_inspect("resp_1", ...)` + `http_requests { [1] }`) wired into a glowing crimson **`resp_1`** cache dial |
+| 5 | `00:25.0 – 00:27.4` | Full-bleed blazing crimson slam: **`ZERO / DUPLICATES.`** |
+| 6 | `00:27.4 – 00:37.3` | **`AGENT`** `{ [17→7 chips] }` **`RUNTIME`**, crimson `Authorization: Bearer` redaction seal, and `coagula_save_request -> .coag.toml` |
+| 7 | `00:37.3 – 00:41.3` | **`100,000 REQUESTS`** / **`1.99M/s`** / **`COAGULA`** + twin glowing `CausticBar`s + **`WRITTEN IN BLOOD`** |
+| 8 | `00:41.3 – 00:49.0` | Calm stationary ruby `CausticDrop` fading in place above **`COAGULA`** · `v0.3.0 · MIT` · **`coagula.dev`** |
 
-## Reproduce Locally with Bloodshot
+## Reproduce Locally with Bloodshot (Linux)
 
-1. Stage the UI screenshot, assembled voiceover master (`target/coagula_vo.wav`), and film source into your Bloodshot repo:
-   ```powershell
-   Copy-Item path\to\Coagula\docs\workbench-macos.png target\coagula_ui_macos.png
-   Copy-Item path\to\Coagula\video\coagula_launch.blood src\examples\flagship\coagula_launch.blood
+1. Stage the film source (and optional 48 kHz stereo voiceover WAV) into your Bloodshot checkout:
+   ```sh
+   cp video/coagula_v03.blood ~/Code/bloodshot/src/examples/flagship/coagula_v03.blood
+   # Optional: place vo_v03_48k.wav at ~/Code/bloodshot/target/vo_v03_48k.wav
    ```
-2. Verify on CPU (`CLEAN`, 4,080 frames, 0 findings) and render (single pass or 4 parallel `--chunk k/4` workers on multi-core Windows):
-   ```powershell
-   . .\target\win\env.ps1
-   .\scripts\bloodshot.cmd verify coagula_launch
-   .\scripts\bloodshot.cmd render coagula_launch target/coagula_launch_v3.mp4 --shutter-samples 1
+2. Verify and render (`--preset social-x`, 1080p30):
+   ```sh
+   cd ~/Code/bloodshot
+   ./scripts/bloodshot verify coagula_v03 --json
+   ./scripts/bloodshot render coagula_v03 target/Coagula-v03-Blood.mp4 --fps 30 --preset social-x --shutter-samples 1
    ```
+   *(Without `target/vo_v03_48k.wav`, the film falls back cleanly to the synthesized 120 BPM score + foley.)*
