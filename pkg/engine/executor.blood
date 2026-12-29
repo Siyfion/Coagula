@@ -351,12 +351,52 @@ pub fn diff_parallel(
 
 priv fn execute_diff_side(
     spec: coagula.core.RequestSpec,
+    env: coagula.core.Environment,
     policy: Option<coagula.core.EgressPolicy>,
-) -> coagula.core.ResponseData needs { http.Client } fails { Error } {
+) -> ExecutionOutcome needs { http.Client } fails { Error } {
     if policy is .Some(p) {
-        return execute_with_env_and_policy(spec, coagula.core.Environment.new("diff"), p)?.response
+        return execute_with_env_and_policy(spec, env, p)?
     }
-    execute_request(spec)?
+    execute_with_env(spec, env)?
+}
+
+/// Fires two requests concurrently with independent environments, scrubs secrets
+/// from both responses and the unified diff, strips any `ignore_fields` volatile
+/// keys, and returns a bounded unified diff.
+pub fn diff_parallel_with_envs(
+    left_label: str,
+    left_req: coagula.core.RequestSpec,
+    left_env: coagula.core.Environment,
+    right_label: str,
+    right_req: coagula.core.RequestSpec,
+    right_env: coagula.core.Environment,
+    ignore_fields: [str],
+    max_diff_bytes: u64,
+    policy: Option<coagula.core.EgressPolicy> = .None,
+) -> coagula.core.ResponseDiff needs { http.Client, std.tasks.Tasks } fails { Error } {
+    let pair = all {
+        execute_diff_side(left_req, left_env, policy)?,
+        execute_diff_side(right_req, right_env, policy)?,
+    }
+    let all_secrets: Vec<str> = []
+    for s in pair.0.secrets_used {
+        all_secrets.push(s.clone())
+    }
+    for s in pair.1.secrets_used {
+        all_secrets.push(s.clone())
+    }
+    let d = coagula.core.diff_responses_with_options(
+        left_label,
+        pair.0.response,
+        right_label,
+        pair.1.response,
+        ignore_fields,
+        max_diff_bytes,
+    )
+    if all_secrets.len() > 0u64 {
+        d.unified_diff = coagula.core.redact_secrets(d.unified_diff, all_secrets.view_of())
+    }
+    d
 }
 
 /// Fires two requests concurrently, scrubs secrets from both responses, strips any
@@ -370,9 +410,15 @@ pub fn diff_parallel_with_options(
     max_diff_bytes: u64,
     policy: Option<coagula.core.EgressPolicy> = .None,
 ) -> coagula.core.ResponseDiff needs { http.Client, std.tasks.Tasks } fails { Error } {
-    let pair = all {
-        execute_diff_side(left_req, policy)?,
-        execute_diff_side(right_req, policy)?,
-    }
-    coagula.core.diff_responses_with_options(left_label, pair.0, right_label, pair.1, ignore_fields, max_diff_bytes)
+    diff_parallel_with_envs(
+        left_label,
+        left_req,
+        coagula.core.Environment.new("diff"),
+        right_label,
+        right_req,
+        coagula.core.Environment.new("diff"),
+        ignore_fields,
+        max_diff_bytes,
+        policy,
+    )?
 }
