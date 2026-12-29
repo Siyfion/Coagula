@@ -104,12 +104,18 @@ pub fn preflight_workflow(
     for i in 0..workflow.steps.len() {
         let step = workflow.steps[i]
         let label = if step.name.len() > 0u64 { step.name.clone() } else { "step ${i + 1u64}" }
-        let spec = match step_spec(step, collection) {
-            .Ok(s) => s
-            .Err(msg) => return .Some("Step '$label': $msg Nothing was sent.")
-        }
-        if spec.url.trim().len() == 0u64 {
-            return .Some("Step '$label': missing URL. Nothing was sent.")
+        let resuming = step.from_response_id.len() > 0u64
+        let spec_opt: Option<coagula.core.RequestSpec> = if resuming {
+            .None
+        } else {
+            let spec = match step_spec(step, collection) {
+                .Ok(s) => s
+                .Err(msg) => return .Some("Step '$label': $msg Nothing was sent.")
+            }
+            if spec.url.trim().len() == 0u64 {
+                return .Some("Step '$label': missing URL. Nothing was sent.")
+            }
+            .Some(spec)
         }
         if max_retries_cap > 0u64 && step.max_retries > max_retries_cap {
             return .Some("Step '$label': max_retries=${step.max_retries} exceeds limit of $max_retries_cap. Nothing was sent.")
@@ -139,16 +145,18 @@ pub fn preflight_workflow(
                 return .Some(msg)
             }
         }
-        let resolved = coagula.core.resolve_request(spec, env)
-        if !resolved.spec.url.contains("{{") {
-            let pol_err: Option<str> = try {
-                coagula.core.check_policy_request(policy, resolved.spec, resolved.used_vars.view_of())?
-                .None
-            } catch {
-                e => .Some("Step '$label': ${e.describe()} Nothing was sent.")
-            }
-            if pol_err is .Some(msg) {
-                return .Some(msg)
+        if spec_opt is .Some(spec) {
+            let resolved = coagula.core.resolve_request(spec, env)
+            if !resolved.spec.url.contains("{{") {
+                let pol_err: Option<str> = try {
+                    coagula.core.check_policy_request(policy, resolved.spec, resolved.used_vars.view_of())?
+                    .None
+                } catch {
+                    e => .Some("Step '$label': ${e.describe()} Nothing was sent.")
+                }
+                if pol_err is .Some(msg) {
+                    return .Some(msg)
+                }
             }
         }
     }
@@ -179,10 +187,39 @@ priv fn step_spec(
     })
 }
 
+priv fn is_retry_safe_method(m: coagula.core.HttpMethod) -> bool {
+    match m {
+        .Get | .Head | .Options | .Put | .Delete => true
+        .Post | .Patch => false
+    }
+}
+
+priv fn is_transient_status(code: u16) -> bool {
+    code == 429u16 || code == 502u16 || code == 503u16 || code == 504u16
+}
+
+priv fn truncate_scrubbed(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes {
+        return text.clone()
+    }
+    let end = text.floor_char_boundary(max_bytes)
+    text[0..end].clone()
+}
+
 /// Why the response does not satisfy the step's assertions, or `None` when it does.
-priv fn assertion_failure(step: coagula.core.WorkflowStep, status: u16, body: [u8]) -> Option<str> {
+priv fn assertion_failure(
+    step: coagula.core.WorkflowStep,
+    status: u16,
+    body: [u8],
+    gql_raw: Option<str>,
+) -> Option<str> {
     if step.assert_status > 0u16 && status != step.assert_status {
         return .Some("Expected status ${step.assert_status}, got $status.")
+    }
+    if step.assert_no_graphql_errors {
+        if gql_raw is .Some(raw) {
+            return .Some("GraphQL errors: ${coagula.core.extract_first_graphql_error(raw)}")
+        }
     }
     if step.assert_path.len() == 0u64 {
         return .None
@@ -218,15 +255,16 @@ priv fn secret_values(env: coagula.core.Environment) -> Vec<str> {
     out
 }
 
-/// Executes a multi-step API workflow natively inside the Coagula engine.
-/// Carries extracted JSON values (including secret tokens marked `secret: true`)
-/// between steps without ever exposing secret values to agent transcripts.
-/// Retries wait 200 ms, doubling up to 2 s. A request the policy denies is never retried.
-pub fn run_workflow(
+/// Executes a multi-step API workflow natively inside the Coagula engine, storing
+/// scrubbed step responses in `cache` so extraction/assertion failures never repeat writes.
+/// Retries wait 200 ms, doubling up to 2 s. A request the policy denies, a received response
+/// failing extraction/assertion, or an uncertain non-idempotent transport error is never retried.
+pub fn run_workflow_with_cache(
     workflow: coagula.core.WorkflowSpec,
     collection: Option<coagula.core.Collection>,
     base_env: coagula.core.Environment,
     policy: coagula.core.EgressPolicy,
+    mut cache: ResponseCache,
     restrict_extracted_hosts: Vec<str> = [],
 ) -> coagula.core.WorkflowReport needs { http.Client, std.sys.Clock } {
     let t_start = std.perf.now_ns()
@@ -245,9 +283,94 @@ pub fn run_workflow(
             duration_ns: 0u64,
             passed: false,
         }
+        let has_assertion = step.assert_status > 0u16 || step.assert_path.len() > 0u64 || step.assert_no_graphql_errors
+
+        // Offline recovery: resume from an existing cached response without touching the network.
+        if step.from_response_id.len() > 0u64 {
+            let idx = match cache.index_of(step.from_response_id) {
+                .Some(i) => i
+                .None => {
+                    result.execution = "cache_missing"
+                    result.retry_request = false
+                    result.next_action = "missing_cached_response"
+                    result.error = if cache.was_dropped(step.from_response_id) {
+                        "Cached response '${step.from_response_id}' was evicted from the session cache. Nothing was sent — verify server state before repeating any write."
+                    } else {
+                        "Cached response '${step.from_response_id}' was not found. Nothing was sent."
+                    }
+                    results.push(result)
+                    break
+                }
+            }
+            let cached = cache.entries[idx].response.clone()
+            let cached_id = cache.entries[idx].id.clone()
+            let body = cached.body.view_of()
+            result.response_id = cached_id
+            result.execution = "cached"
+            result.status = cached.status
+            result.url = cached.url.clone()
+
+            let next_env = env.clone()
+            let extracted: Vec<str> = []
+            let extract_error = ""
+            let extract_status = ""
+            for ext in step.extract {
+                let raw = try { coagula.core.extract_json_path(body, ext.json_path)? } catch {
+                    coagula.core.ExtractError.NotFound { .. } => {
+                        if extract_error.len() == 0u64 {
+                            extract_error = "Extract '${ext.var_name}': path '${ext.json_path}' not found"
+                            extract_status = "path_not_found"
+                        }
+                        continue
+                    }
+                    e => {
+                        if extract_error.len() == 0u64 {
+                            extract_error = "Extract '${ext.var_name}': ${e.describe()}"
+                            extract_status = "failed"
+                        }
+                        continue
+                    }
+                }
+                next_env.set(ext.var_name, unquote_json_scalar(raw), ext.secret)
+                extracted.push(if ext.secret { "${ext.var_name} (secret)" } else { ext.var_name.clone() })
+            }
+            if step.extract.len() > 0u64 {
+                result.extraction = if extract_status.len() > 0u64 { extract_status } else { "ok" }
+            }
+            let secrets = secret_values(next_env)
+            let gql_raw = coagula.core.detect_graphql_errors(body)
+            if gql_raw is .Some(raw) {
+                let clean_gql = coagula.core.redact_credential_fields(coagula.core.redact_secrets(raw, secrets.view_of()))
+                result.graphql_errors = truncate_scrubbed(clean_gql, 1024u64)
+            }
+            result.output_shape = safe_step_shape(body, secrets.view_of())
+
+            let assert_fail = assertion_failure(step, cached.status, body, gql_raw)
+            if has_assertion {
+                result.assertion = if assert_fail is .Some(_) { "failed" } else { "ok" }
+            }
+            let failure = assert_fail ?? extract_error
+            result.error = coagula.core.redact_secrets(failure, secrets.view_of())
+            if failure.len() == 0u64 {
+                result.passed = true
+                result.extracted_vars = extracted
+                env = next_env
+                results.push(result)
+                passed_steps += 1u64
+                continue
+            } else {
+                result.retry_request = false
+                result.next_action = "inspect_cached_response"
+                results.push(result)
+                break
+            }
+        }
+
         let spec = match step_spec(step, collection) {
             .Ok(s) => s
             .Err(msg) => {
+                result.execution = "invalid_request"
+                result.retry_request = false
                 result.error = msg
                 results.push(result)
                 break
@@ -255,6 +378,7 @@ pub fn run_workflow(
         }
         result.method = spec.method.as_str()
         result.url = coagula.core.redact_url_credentials(spec.url)
+        let can_retry_method = is_retry_safe_method(spec.method) || step.allow_unsafe_retries
         let wait_ms: i64 = 200i64
 
         while result.attempts <= step.max_retries {
@@ -272,27 +396,65 @@ pub fn run_workflow(
                 .Ok(o) => o
                 .Err(e) => {
                     result.error = coagula.core.redact_secrets(e.describe(), secret_values(env).view_of())
-                    if e is .HttpFailed { .. } {
-                        continue
+                    match e {
+                        .PolicyDenied { .. } => {
+                            result.execution = "policy_denied"
+                            result.retry_request = false
+                            break
+                        }
+                        .InvalidHeader { .. } => {
+                            result.execution = "invalid_request"
+                            result.retry_request = false
+                            break
+                        }
+                        .HttpFailed { .. } => {
+                            if !can_retry_method {
+                                result.execution = "uncertain"
+                                result.retry_request = false
+                                result.next_action = "reconcile_before_retry"
+                                break
+                            }
+                            if result.attempts <= step.max_retries {
+                                continue
+                            }
+                            result.execution = "transport_error"
+                            result.retry_request = false
+                            break
+                        }
                     }
-                    break
                 }
             }
+
+            let status_mismatch = step.assert_status > 0u16 && outcome.response.status != step.assert_status
+            if can_retry_method && result.attempts <= step.max_retries && (status_mismatch || is_transient_status(outcome.response.status)) {
+                continue
+            }
+
             let body = outcome.response.body.view_of()
+            result.execution = "succeeded"
             result.status = outcome.response.status
             result.duration_ns = outcome.response.timing.total_ns
             result.url = coagula.core.redact_url_credentials(outcome.scrubbed_request.url)
 
-            // Read the extracts before anything is reported, so a token the server has just issued
-            // is blanked in the shape and in every error, even when an assertion fails.
+            // Read the extracts before scrubbing/reporting, so a token the server has just issued
+            // is blanked in the cache, shape, and every error, even when an assertion fails.
             let next_env = env.clone()
             let extracted: Vec<str> = []
             let extract_error = ""
+            let extract_status = ""
             for ext in step.extract {
                 let raw = try { coagula.core.extract_json_path(body, ext.json_path)? } catch {
+                    coagula.core.ExtractError.NotFound { .. } => {
+                        if extract_error.len() == 0u64 {
+                            extract_error = "Extract '${ext.var_name}': path '${ext.json_path}' not found"
+                            extract_status = "path_not_found"
+                        }
+                        continue
+                    }
                     e => {
                         if extract_error.len() == 0u64 {
                             extract_error = "Extract '${ext.var_name}': ${e.describe()}"
+                            extract_status = "failed"
                         }
                         continue
                     }
@@ -300,13 +462,28 @@ pub fn run_workflow(
                 next_env.set(ext.var_name, unquote_json_scalar(raw), ext.secret)
                 extracted.push(if ext.secret { "${ext.var_name} (secret)" } else { ext.var_name.clone() })
             }
+            if step.extract.len() > 0u64 {
+                result.extraction = if extract_status.len() > 0u64 { extract_status } else { "ok" }
+            }
             let secrets = secret_values(next_env)
             for s in outcome.secrets_used {
                 secrets.push(s.clone())
             }
+            let gql_raw = coagula.core.detect_graphql_errors(body)
+            if gql_raw is .Some(raw) {
+                let clean_gql = coagula.core.redact_credential_fields(coagula.core.redact_secrets(raw, secrets.view_of()))
+                result.graphql_errors = truncate_scrubbed(clean_gql, 1024u64)
+            }
             result.output_shape = safe_step_shape(body, secrets.view_of())
 
-            let failure = assertion_failure(step, outcome.response.status, body) ?? extract_error
+            let assert_fail = assertion_failure(step, outcome.response.status, body, gql_raw)
+            if has_assertion {
+                result.assertion = if assert_fail is .Some(_) { "failed" } else { "ok" }
+            }
+            let scrubbed_resp = scrub_response_for_cache(move outcome.response, secrets.view_of())
+            result.response_id = cache.store(move scrubbed_resp)
+
+            let failure = assert_fail ?? extract_error
             result.error = coagula.core.redact_secrets(failure, secrets.view_of())
             if failure.len() == 0u64 {
                 result.passed = true
@@ -332,6 +509,11 @@ pub fn run_workflow(
                     }
                 }
                 break
+            } else {
+                // Never resend a received response on local extraction/assertion failure.
+                result.retry_request = false
+                result.next_action = "inspect_cached_response"
+                break
             }
         }
 
@@ -352,4 +534,16 @@ pub fn run_workflow(
         wall_ns: if t_end >= t_start { t_end - t_start } else { 0u64 },
         steps: results,
     }
+}
+
+/// Executes a multi-step API workflow using an ephemeral local response cache.
+pub fn run_workflow(
+    workflow: coagula.core.WorkflowSpec,
+    collection: Option<coagula.core.Collection>,
+    base_env: coagula.core.Environment,
+    policy: coagula.core.EgressPolicy,
+    restrict_extracted_hosts: Vec<str> = [],
+) -> coagula.core.WorkflowReport needs { http.Client, std.sys.Clock } {
+    let cache = ResponseCache.new()
+    run_workflow_with_cache(workflow, collection, base_env, policy, mut cache, restrict_extracted_hosts)
 }

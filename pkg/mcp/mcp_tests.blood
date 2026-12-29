@@ -606,3 +606,104 @@ test "docs quickstart examples in README and llms.txt match public_apis and run 
         assert http.ClientStubCtrl.request_count() == 1u64
     }
 }
+
+test "workflow extraction failure never repeats POST and resumes offline via from_response_id" {
+    let cfg = http.ClientStubConfig.empty()
+    let r_create = http.StubRoute.text(.Post, .Exact { path: "/orders" }, 200u16, r#"{"record_id":15}"#)
+    let r_get = http.StubRoute.text(.Get, .Exact { path: "/orders/15" }, 200u16, r#"{"id":15,"status":"created"}"#)
+    let r_gql = http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200u16, r#"{"data":{"project":null},"errors":[{"message":"Field secret_proj unauthorized"}]}"#)
+    let r_login = http.StubRoute.text(.Post, .Exact { path: "/auth/login" }, 200u16, r#"{"access_token":"tok_wf_secret_987654321","user_id":42}"#)
+    let cfg = cfg.with_route(move r_create)
+    let cfg = cfg.with_route(move r_get)
+    let cfg = cfg.with_route(move r_gql)
+    let cfg = cfg.with_route(move r_login)
+
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(cfg), sql.sqlite.Memory } {
+        let session = init_test_session()?
+        let rt = Runtime.new(coagula.core.EgressPolicy.mcp_default(), "")
+
+        // 1. POST returns HTTP 200 with {"record_id":15}, wrong extract path, max_retries=1 -> MUST send exactly 1 POST!
+        let bad_wf = agent_call(
+            mut session,
+            mut rt,
+            90u64,
+            "workflow_run",
+            r#"{"name":"order_flow","steps":[{"name":"create","method":"POST","url":"https://api.example.com/orders","max_retries":1,"extract":[{"var_name":"REC_ID","json_path":"wrong_key"}]},{"name":"verify","method":"GET","url":"https://api.example.com/orders/{{REC_ID}}","assert_status":200}]}"#,
+        )
+        assert bad_wf.0
+        assert http.ClientStubCtrl.request_count() == 1u64
+        assert bad_wf.1.contains("\"attempts\":1")
+        assert bad_wf.1.contains("\"status\":200")
+        assert bad_wf.1.contains("\"execution\":\"succeeded\"")
+        assert bad_wf.1.contains("\"extraction\":\"path_not_found\"")
+        assert bad_wf.1.contains("\"retry_request\":false")
+        assert bad_wf.1.contains("\"next_action\":\"inspect_cached_response\"")
+        assert bad_wf.1.contains("\"response_id\":\"resp_1\"")
+
+        // 2. Inspect resp_1 offline to discover the right key (still 1 HTTP call!)
+        let insp = agent_call(mut session, mut rt, 91u64, "inspect", r#"{"response_id":"resp_1","op":"shape"}"#)
+        assert !insp.0 && insp.1.contains("record_id")
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        // 3. Resume Step 1 offline via from_response_id with corrected path -> Step 2 GET executes, ZERO duplicate POST!
+        let fixed_wf = agent_call(
+            mut session,
+            mut rt,
+            92u64,
+            "workflow_run",
+            r#"{"name":"order_flow","steps":[{"name":"create","from_response_id":"resp_1","extract":[{"var_name":"REC_ID","json_path":"record_id"}]},{"name":"verify","method":"GET","url":"https://api.example.com/orders/{{REC_ID}}","assert_status":200}]}"#,
+        )
+        assert !fixed_wf.0
+        assert fixed_wf.1.contains("\"completed_steps\":2")
+        assert fixed_wf.1.contains("\"attempts\":0")
+        assert fixed_wf.1.contains("\"execution\":\"cached\"")
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // 4. Missing cached response_id fails cleanly without sending any request
+        let missing = agent_call(
+            mut session,
+            mut rt,
+            93u64,
+            "workflow_run",
+            r#"{"name":"missing_flow","steps":[{"name":"resume","from_response_id":"resp_999","extract":[{"var_name":"REC_ID","json_path":"record_id"}]}]}"#,
+        )
+        assert missing.0
+        assert missing.1.contains("\"execution\":\"cache_missing\"")
+        assert missing.1.contains("\"retry_request\":false")
+        assert missing.1.contains("\"next_action\":\"missing_cached_response\"")
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // 5. GraphQL HTTP 200 with null data + errors surfaces graphql_errors and fails when assert_no_graphql_errors=true (no duplicate POST!)
+        let gql_wf = agent_call(
+            mut session,
+            mut rt,
+            94u64,
+            "workflow_run",
+            r#"{"name":"gql_flow","steps":[{"name":"query","method":"POST","url":"https://api.example.com/graphql","body":"{\"query\":\"{ project { name } }\"}","assert_status":200,"assert_no_graphql_errors":true,"max_retries":1}]}"#,
+        )
+        assert gql_wf.0
+        assert gql_wf.1.contains("\"attempts\":1")
+        assert gql_wf.1.contains("\"assertion\":\"failed\"")
+        assert gql_wf.1.contains("\"graphql_errors\":")
+        assert gql_wf.1.contains("secret_proj unauthorized")
+        assert gql_wf.1.contains("\"retry_request\":false")
+        assert gql_wf.1.contains("\"next_action\":\"inspect_cached_response\"")
+        assert http.ClientStubCtrl.request_count() == 3u64
+
+        // 6. Newly extracted secret:true token is redacted from both workflow report AND cached resp_N
+        let sec_wf = agent_call(
+            mut session,
+            mut rt,
+            95u64,
+            "workflow_run",
+            r#"{"name":"sec_flow","steps":[{"name":"login","method":"POST","url":"https://api.example.com/auth/login","extract":[{"var_name":"TOK","json_path":"access_token","secret":true},{"var_name":"BAD","json_path":"missing_key"}]}]}"#,
+        )
+        assert sec_wf.0
+        assert !sec_wf.1.contains("tok_wf_secret_987654321")
+        assert sec_wf.1.contains("\"response_id\":\"resp_4\"")
+        let sec_slice = agent_call(mut session, mut rt, 96u64, "inspect", r#"{"response_id":"resp_4","op":"slice","offset":0,"length":512}"#)
+        assert !sec_slice.0
+        assert !sec_slice.1.contains("tok_wf_secret_987654321")
+        assert sec_slice.1.contains("[REDACTED]")
+    }
+}

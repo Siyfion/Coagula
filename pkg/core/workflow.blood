@@ -26,8 +26,15 @@ pub struct WorkflowStep {
     /// Optional JSON path that must exist and match `assert_contains` (if non-empty).
     pub assert_path: str = "",
     pub assert_contains: str = "",
-    /// Optional retry count on non-matching status or transport error.
+    /// Optional retry count on non-matching status or transport error (for retry-safe methods,
+    /// or when `allow_unsafe_retries` is true).
     pub max_retries: u64 = 0u64,
+    /// Optional session-local cached response ID to resume this step offline without sending.
+    pub from_response_id: str = "",
+    /// Fail the step if an HTTP 200 JSON response contains a non-empty top-level GraphQL `errors` array.
+    pub assert_no_graphql_errors: bool = false,
+    /// Explicit opt-in to retry non-idempotent methods (POST/PATCH) on transport or status failures.
+    pub allow_unsafe_retries: bool = false,
 }
 
 @derive(Eq, Show, std.Json)
@@ -49,6 +56,19 @@ pub struct WorkflowStepResult {
     pub error: str = "",
     pub extracted_vars: Vec<str> = [],
     pub output_shape: str = "",
+    @std.Json(omit_empty)
+    pub response_id: str = "",
+    @std.Json(omit_empty)
+    pub execution: str = "",
+    @std.Json(omit_empty)
+    pub extraction: str = "",
+    @std.Json(omit_empty)
+    pub assertion: str = "",
+    @std.Json(omit_empty)
+    pub graphql_errors: str = "",
+    pub retry_request: bool = false,
+    @std.Json(omit_empty)
+    pub next_action: str = "",
 }
 
 @derive(Eq, Show, std.Json)
@@ -89,6 +109,8 @@ priv fn parse_workflows(doc: toml.Value) -> Vec<WorkflowSpec> {
                         assert_path: st.get_str("assert_path") ?? "",
                         assert_contains: st.get_str("assert_contains") ?? "",
                         max_retries: std.num.max(st.get_int("max_retries") ?? 0i64, 0i64).to_u64(),
+                        assert_no_graphql_errors: st.get_bool("assert_no_graphql_errors") ?? false,
+                        allow_unsafe_retries: st.get_bool("allow_unsafe_retries") ?? false,
                     }
                     if st.get_table("headers") is .Some(hdrs) {
                         step.headers = parse_headers_table(hdrs)

@@ -41,6 +41,28 @@ priv fn cache_total_bytes(entries: [CachedEntry]) -> u64 {
     total
 }
 
+/// Scrubs known secrets, sensitive headers, URL credentials, Location headers, and
+/// heuristic credential fields from a response before placing it in the agent-visible cache.
+pub fn scrub_response_for_cache(
+    move resp: coagula.core.ResponseData,
+    secrets: [str],
+) -> coagula.core.ResponseData {
+    let clean = coagula.core.scrub_response(move resp, secrets)
+    clean.url = coagula.core.redact_url_credentials(clean.url)
+    for h in mut clean.headers {
+        if coagula.core.ascii_eq_ignore_case(h.name, "location") {
+            h.value = coagula.core.redact_url_credentials(h.value)
+        }
+    }
+    if !clean.is_binary {
+        if coagula.core.redact_credential_bytes(clean.body.view_of()) is .Some(safe) {
+            clean.body = safe
+            clean.size_bytes = clean.body.len()
+        }
+    }
+    clean
+}
+
 /// Keeps `response` and returns its id, dropping the oldest entries once a limit is passed.
 pub fn ResponseCache.store(mut c: ResponseCache, move response: coagula.core.ResponseData) -> str {
     let id = "resp_${c.next_seq}"
